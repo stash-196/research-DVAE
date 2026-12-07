@@ -1,6 +1,8 @@
-"""Opt-in feedback alignment, alternating blocks, and training seed.
+"""Feedback alignment, alternating blocks, and training seed.
 
-Unset configs must match the historical forward and the equal-block selector.
+Unset or blank feedback_alignment defaults to aligned on RNN and MT_RNN.
+Explicit delayed keeps the historical one-step-delay forward.
+VRNN and MT_VRNN keep delayed when the key is unset or blank.
 """
 
 from __future__ import annotations
@@ -187,17 +189,38 @@ def _restore_rng():
         torch.cuda.set_rng_state_all(cuda_state)
 
 
+def test_parse_defaults_depend_on_model_path():
+    from dvae.model.base_rnn import (
+        normalize_feedback_alignment,
+        parse_feedback_alignment,
+    )
+
+    assert normalize_feedback_alignment(None) == "aligned"
+    assert normalize_feedback_alignment("") == "aligned"
+    assert normalize_feedback_alignment("delayed") == "delayed"
+    assert normalize_feedback_alignment("aligned") == "aligned"
+    assert normalize_feedback_alignment(None, default="delayed") == "delayed"
+    assert normalize_feedback_alignment("", default="delayed") == "delayed"
+
+    assert parse_feedback_alignment(None) == "aligned"
+    assert parse_feedback_alignment(_cfg("RNN", feedback=None)) == "aligned"
+    blank = myconf()
+    blank.read_file(StringIO("[Network]\nfeedback_alignment =\n"))
+    assert parse_feedback_alignment(blank) == "aligned"
+    assert parse_feedback_alignment(blank, default="delayed") == "delayed"
+    assert parse_feedback_alignment(_cfg("RNN", feedback="delayed")) == "delayed"
+    assert parse_feedback_alignment(_cfg("RNN", feedback="aligned")) == "aligned"
+
+
 @pytest.mark.parametrize("builder_name", ["RNN", "MT_RNN"])
 @pytest.mark.parametrize("mode_name", ["all_0", "all_1", "half_half"])
 @pytest.mark.parametrize("with_nans", [False, True])
-def test_delayed_matches_unset_and_historical_loop(
+def test_explicit_delayed_matches_historical_loop(
     builder_name, mode_name, with_nans, _restore_rng
 ):
-    unset = _build(builder_name, feedback=None, seed=0)
-    delayed = _copy_weights(unset, builder_name, feedback="delayed")
-    assert unset.feedback_alignment == "delayed"
+    delayed = _build(builder_name, feedback="delayed", seed=0)
     assert delayed.feedback_alignment == "delayed"
-    assert "feedback_alignment: delayed" in "\n".join(unset.get_info())
+    assert "feedback_alignment: delayed" in "\n".join(delayed.get_info())
 
     seq_len, batch, x_dim = 8, 2, 2
     x = _inputs(seq_len, batch, x_dim, with_nans)
@@ -205,15 +228,61 @@ def test_delayed_matches_unset_and_historical_loop(
 
     with torch.no_grad():
         torch.manual_seed(100)
-        reference = delayed_reference_forward(unset, x, mode)
-        torch.manual_seed(100)
-        y_unset, fed_unset = _capture_forward(unset, x, mode)
+        reference = delayed_reference_forward(delayed, x, mode)
         torch.manual_seed(100)
         y_delayed, fed_delayed = _capture_forward(delayed, x, mode)
 
-    assert torch.equal(y_unset, reference)
-    assert torch.equal(y_delayed, y_unset)
-    assert torch.equal(fed_delayed, fed_unset)
+    assert torch.equal(y_delayed, reference)
+    # The capture also records the mixed input; the reference only returns y.
+    assert y_delayed.shape == (seq_len, 2, 2)
+    assert fed_delayed.shape == (seq_len, 2, 2)
+
+
+@pytest.mark.parametrize("builder_name", ["RNN", "MT_RNN"])
+@pytest.mark.parametrize("mode_name", ["all_0", "all_1", "half_half"])
+@pytest.mark.parametrize("with_nans", [False, True])
+def test_unset_and_blank_default_to_aligned(
+    builder_name, mode_name, with_nans, _restore_rng
+):
+    unset = _build(builder_name, feedback=None, seed=0)
+    blank = _copy_weights(unset, builder_name, feedback="")
+    aligned = _copy_weights(unset, builder_name, feedback="aligned")
+    delayed = _copy_weights(unset, builder_name, feedback="delayed")
+    assert unset.feedback_alignment == "aligned"
+    assert blank.feedback_alignment == "aligned"
+    assert aligned.feedback_alignment == "aligned"
+    assert delayed.feedback_alignment == "delayed"
+    assert "feedback_alignment: aligned" in "\n".join(unset.get_info())
+    assert "feedback_alignment: aligned" in "\n".join(blank.get_info())
+
+    seq_len, batch, x_dim = 8, 2, 2
+    x = _inputs(seq_len, batch, x_dim, with_nans)
+    mode = _mode(seq_len, mode_name)
+
+    with torch.no_grad():
+        torch.manual_seed(100)
+        y_unset, fed_unset = _capture_forward(unset, x, mode)
+        torch.manual_seed(100)
+        y_blank, fed_blank = _capture_forward(blank, x, mode)
+        torch.manual_seed(100)
+        y_aligned, fed_aligned = _capture_forward(aligned, x, mode)
+        torch.manual_seed(100)
+        y_delayed, fed_delayed = _capture_forward(delayed, x, mode)
+
+    assert torch.equal(y_unset, y_aligned)
+    assert torch.equal(fed_unset, fed_aligned)
+    assert torch.equal(y_blank, y_aligned)
+    assert torch.equal(fed_blank, fed_aligned)
+
+    # Pure teacher forcing with no holes is alignment-invariant.
+    # Autonomous steps or NaN fills make delayed and aligned differ.
+    if mode_name == "all_0" and not with_nans:
+        assert torch.equal(y_unset, y_delayed)
+        assert torch.equal(fed_unset, fed_delayed)
+    else:
+        assert not torch.equal(fed_unset, fed_delayed) or not torch.equal(
+            y_unset, y_delayed
+        )
 
 
 @pytest.mark.parametrize("builder_name", ["RNN", "MT_RNN"])
@@ -246,7 +315,7 @@ def test_aligned_autonomous_feeds_current_output(builder_name, _restore_rng):
 def test_aligned_teacher_forcing_without_nans_matches_delayed(
     builder_name, _restore_rng
 ):
-    delayed = _build(builder_name, feedback=None, seed=2)
+    delayed = _build(builder_name, feedback="delayed", seed=2)
     aligned = _copy_weights(delayed, builder_name, feedback="aligned")
     x = _inputs(6, 2, 2, with_nans=False, seed=4)
     mode = _mode(6, "all_0")

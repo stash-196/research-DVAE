@@ -14,15 +14,20 @@ from dvae.model.plrnn import PLRNN, shPLRNN, shPLRNN_wo_A
 from collections import deque
 
 
-def normalize_feedback_alignment(value):
-    """Blank / missing / ``delayed`` keep the historical one-step delay.
+def normalize_feedback_alignment(value, default="aligned"):
+    """Normalize a feedback_alignment value.
 
-    ``aligned`` feeds the current read-out. Anything else is an error.
+    Blank or missing uses ``default``. For BaseRNN models the default is
+    ``aligned`` (current-step read-out). Pass ``default='delayed'`` to keep
+    the historical one-step delay. Explicit ``delayed`` or ``aligned`` always
+    win. Anything else is an error.
     """
     if value is None:
-        return "delayed"
+        return default
     text = str(value).strip()
-    if text == "" or text == "delayed":
+    if text == "":
+        return default
+    if text == "delayed":
         return "delayed"
     if text == "aligned":
         return "aligned"
@@ -32,17 +37,25 @@ def normalize_feedback_alignment(value):
     )
 
 
-def parse_feedback_alignment(cfg):
-    """Read ``[Network] feedback_alignment``. Missing or blank is delayed."""
+def parse_feedback_alignment(cfg, default="aligned"):
+    """Read ``[Network] feedback_alignment``. Missing or blank uses ``default``.
+
+    RNN, MT_RNN, and other BaseRNN models default to ``aligned``. Pass
+    ``default='delayed'`` for models without an aligned path.
+    """
     if cfg is None:
-        return "delayed"
+        return default
     raw = cfg.get("Network", "feedback_alignment", fallback="")
-    return normalize_feedback_alignment(raw)
+    return normalize_feedback_alignment(raw, default=default)
 
 
 def reject_aligned_feedback(cfg):
-    """VRNN and MT_VRNN have no aligned path. Delayed is left untouched."""
-    alignment = parse_feedback_alignment(cfg)
+    """VRNN and MT_VRNN have no aligned path.
+
+    Missing or blank stays delayed so existing INIs keep working.
+    An explicit ``aligned`` raises ``NotImplementedError``.
+    """
+    alignment = parse_feedback_alignment(cfg, default="delayed")
     if alignment == "aligned":
         raise NotImplementedError(
             "feedback_alignment='aligned' is not implemented for VRNN and "
