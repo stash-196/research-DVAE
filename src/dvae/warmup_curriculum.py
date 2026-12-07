@@ -11,17 +11,21 @@ Two `[Training]` keys. Blank keys take the new-run defaults:
   each sequence-length bump resets autonomous, KL, and noise.
 * `warmup_patience_start_frac` blank is 0.2. When
   `warmup_patience_start` is blank, the start is
-  ``max(1, round(frac * early_stop_patience))``. In ``window_first``
-  every sequence-length bump uses that start. Patience then rises only
-  over the autonomous and KL bumps:
+  ``max(1, round(frac * early_stop_patience))``. Order and patience are
+  independent. In both ``window_first`` and ``auto_first``, every
+  sequence-length bump uses that start. Patience then rises only over
+  the autonomous and KL bumps:
   ``start + (early_stop_patience - start) * k / K``, where ``k`` is how
-  many of those bumps have already fired and ``K`` is how many are
-  planned. The final stop uses the full ``early_stop_patience``. With
-  no autonomous or KL bumps, window bumps stay at the start and the
-  stop uses the full patience. An explicit `warmup_patience_start`
-  overrides the fraction. ``auto_first`` keeps a single patience,
-  ``early_stop_patience``, for every bump and the stop. ``off`` does
-  the same in ``window_first``.
+  many of those bumps have already fired and ``K`` is how many one ramp
+  plans (``autonomous_steps + kl_steps``). The final stop uses the full
+  ``early_stop_patience``. With no autonomous or KL bumps, window bumps
+  stay at the start and the stop uses the full patience. An explicit
+  `warmup_patience_start` overrides the fraction. ``off``, or a blank
+  start under the legacy switch, keeps a single patience,
+  ``early_stop_patience``, for every bump and the stop. ``auto_first``
+  can fire more than ``K`` autonomous and KL bumps, because a window
+  reset repeats the inner ramp. ``k`` is capped at ``K``, so patience
+  never exceeds ``early_stop_patience``.
 
 `[DataFrame] legacy_defaults` true, or the old name `legacy_windowing`,
 restores `auto_first` and the single patience when those two keys are
@@ -393,8 +397,12 @@ def auto_kl_patience(
 
     ``p_k = start + (early_stop_patience - start) * k / K``. ``k`` is
     how many autonomous or KL bumps have already fired. ``K`` is how
-    many are planned. The last of those bumps stays short of
+    many one ramp plans. The last of those bumps stays short of
     ``early_stop_patience``. The final stop is a separate check.
+
+    ``auto_first`` repeats the inner ramp after a window reset, so
+    ``k`` can exceed ``K``. ``k`` is capped at ``K``. At that cap
+    patience equals ``early_stop_patience`` and does not go higher.
     """
     start = float(patience_start)
     early = float(early_stop_patience)
@@ -402,6 +410,10 @@ def auto_kl_patience(
     if planned <= 0:
         return start
     k = max(int(auto_kl_done), 0)
+    # Cap k at K. A repeated auto_first ramp can push k past K, and
+    # the uncapped line would then exceed early_stop_patience.
+    if k > planned:
+        k = planned
     return start + (early - start) * (k / planned)
 
 
@@ -520,14 +532,16 @@ class WarmupCurriculum:
     def active_patience(self, auto_kl_done, auto, noise, kl, sequence_len) -> float:
         """Threshold compared with ``cpt_patience`` on this epoch.
 
-        ``auto_first``, a blank start, and the final stop all use
-        ``early_stop_patience``. In ``window_first``, sequence-length
-        bumps stay at ``warmup_patience_start``. Autonomous and KL bumps
-        use ``auto_kl_patience`` with ``k`` equal to how many of those
-        bumps have already fired.
+        ``patience_start is None`` (legacy blank start, or ``off``)
+        uses ``early_stop_patience`` for every bump and the final stop.
+        Once warm-ups are finished, the stop uses
+        ``early_stop_patience``. Otherwise both orders share one rule:
+        an autonomous or KL bump uses ``auto_kl_patience`` with ``k``
+        equal to how many of those bumps have already fired, and a
+        sequence-length bump uses ``patience_start``.
         """
         early = float(self.early_stop_patience)
-        if self.order != ORDER_WINDOW_FIRST or self.patience_start is None:
+        if self.patience_start is None:
             return early
         if self.finished(auto, noise, kl, sequence_len):
             return early

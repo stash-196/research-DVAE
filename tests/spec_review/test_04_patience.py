@@ -3,7 +3,10 @@
 Held at round(0.2 * early_stop_patience) for every window bump (40 when
 patience is 200, 100 when it is 500). Rises over the autonomous and KL
 bumps. The final stage, after those bumps, uses the full patience. An
-explicit warmup_patience_start replaces the fraction.
+explicit warmup_patience_start replaces the fraction. The schedule does
+not depend on warmup order: auto_first uses the same start on a window
+bump and the same rise on autonomous and KL bumps. These cases are
+window_first.
 """
 
 from __future__ import annotations

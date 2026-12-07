@@ -1659,11 +1659,12 @@ class LearningAlgorithm:
 
         # Blank warmup_order is window_first. A blank warmup_patience_start
         # is max(1, round(frac * early_stop_patience)), frac 0.2.
-        # Sequence-length bumps hold that value, then it rises over the
-        # autonomous and KL bumps. An explicit warmup_patience_start
-        # overrides the fraction. auto_first uses early_stop_patience
-        # for every bump. legacy_defaults or legacy_windowing restores
-        # auto_first and that single patience when those keys are blank.
+        # Both orders hold that start on sequence-length bumps, then raise
+        # it over the autonomous and KL bumps. An explicit
+        # warmup_patience_start overrides the fraction. legacy_defaults
+        # or legacy_windowing restores auto_first and a single
+        # early_stop_patience when those keys are blank. off keeps that
+        # single patience and does not change the order.
         warmup_order, warmup_patience_start = warmup_settings_from_config(self.cfg)
         warmup = WarmupCurriculum(
             order=warmup_order,
@@ -2738,9 +2739,9 @@ class LearningAlgorithm:
             # auto_first: autonomous+noise, then KL, then sequence length.
             # window_first: sequence length first (autonomous fraction stays at
             # auto_warm_start), then autonomous+noise, then KL. Same 0.1 bumps.
-            # window_first holds warmup_patience_start on sequence-length
-            # bumps, then raises it only across autonomous and KL bumps.
-            # auto_first, and a blank start, use early_stop_patience for
+            # Both orders hold warmup_patience_start on sequence-length
+            # bumps, then raise it only across autonomous and KL bumps.
+            # A blank start (legacy or off) uses early_stop_patience for
             # every bump. The final stop always uses early_stop_patience.
             warmups_finished = warmup.finished(
                 current_auto_warm,
