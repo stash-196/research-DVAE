@@ -115,6 +115,58 @@ def _insert_dataframe_option(path, key, value):
         handle.write(contents.replace(marker, f"\n{assignment}\n{marker}", 1))
 
 
+def _insert_assignment_before(path, marker, key, value):
+    """Insert ``key = value`` before ``marker`` if the key is not already set.
+
+    Used for Lorenz keys that are not ``{placeholders}`` in the shared
+    template, so other plans' INI text stays unchanged.
+    """
+    with open(path, "r") as handle:
+        contents = handle.read()
+    if f"\n{key} =" in contents or contents.startswith(f"{key} ="):
+        return
+    if marker not in contents:
+        raise RuntimeError(f"{path} has no marker {marker!r} to insert {key}")
+    assignment = f"{key} = {value}\n"
+    with open(path, "w") as handle:
+        handle.write(contents.replace(marker, assignment + marker, 1))
+
+
+def _insert_after_line(path, line_prefix, key, value):
+    """Insert ``key = value`` on the line after the first ``line_prefix``."""
+    with open(path, "r") as handle:
+        contents = handle.read()
+    if f"\n{key} =" in contents or contents.startswith(f"{key} ="):
+        return
+    start = contents.find(line_prefix)
+    if start < 0:
+        raise RuntimeError(f"{path} has no line starting {line_prefix!r} to insert {key}")
+    end = contents.find("\n", start)
+    if end < 0:
+        raise RuntimeError(f"{path} line {line_prefix!r} is not terminated")
+    updated = contents[: end + 1] + f"{key} = {value}\n" + contents[end + 1 :]
+    with open(path, "w") as handle:
+        handle.write(updated)
+
+
+def _insert_lorenz_d_only_keys(path, config):
+    """Write seed, feedback alignment, and the initial window length.
+
+    Those three are read by training but are not template placeholders.
+    ``overlap = False`` is already hardcoded in the template. Inserting
+    here leaves every other plan's INI text unchanged.
+    """
+    _insert_assignment_before(
+        path, "\n[Training]\n", "feedback_alignment", config["feedback_alignment"]
+    )
+    _insert_after_line(
+        path, "checkpoint_every_n_epochs = ", "seed", config["seed"]
+    )
+    _insert_after_line(
+        path, "overlap = False\n", "initial_sequence_len", config["initial_sequence_len"]
+    )
+
+
 def get_configurations_for_model(params):
     param_names = list(params.keys())
     combinations = list(itertools.product(*params.values()))
@@ -191,7 +243,8 @@ if __name__ == "__main__":
             "Default bcd is the packet-loss XHRO3506 rerun. "
             "k/g use XhroProper (packet-loss or multi). "
             "i/i.2 use XhroProper coarse multi-corpus. "
-            "m/n/o use the old Xhro loader and XHRO_02_XH070."
+            "m/n/o use the old Xhro loader and XHRO_02_XH070. "
+            "lorenz_d_6arm is the Lorenz D 6-arm d60 dxlin grid."
         )
     )
     parser.add_argument(
@@ -210,6 +263,7 @@ if __name__ == "__main__":
             "m",
             "n",
             "o",
+            "lorenz_d_6arm",
         ),
         help=(
             "bcd: rows (b)-(d), 24 INIs. "
@@ -223,7 +277,8 @@ if __name__ == "__main__":
             "i.2: five subjects pooled, same 3x4x3 grid, 36 INIs. "
             "m: heart/brain block split, 8 INIs. "
             "n: EEG subband loss, 8 INIs. "
-            "o: decorrelation hidden+output, 16 INIs."
+            "o: decorrelation hidden+output, 16 INIs. "
+            "lorenz_d_6arm: Lorenz D 6-arm valcrit d60 dxlin, 48 INIs."
         ),
     )
     parser.add_argument(
@@ -316,6 +371,12 @@ if __name__ == "__main__":
         dataset_name = [
             "XhroProper",
         ]
+    elif PLAN_ROWS == "lorenz_d_6arm":
+        # Module-level flag. Other plans leave the default False, so their
+        # tags do not grow a Lorenz rho suffix.
+        LORENZ_RHO_RUN_LABEL = True
+        experiment_name = "20261207-LorenzD_6arm_valcrit-d60_dxlin_ep1000"
+        dataset_name = ["Lorenz63"]
     else:
         experiment_name = _MNO_NAMES[PLAN_ROWS]
         dataset_name = [
@@ -846,6 +907,40 @@ if __name__ == "__main__":
             "g3",
             (_variant_mtrnn9(), _variant_mtrnn_max()),
         )
+    elif PLAN_ROWS == "lorenz_d_6arm":
+        # Blank decay / init / window keep constant lr, default init, and
+        # the raw selection score. Do not put smoothing on arms 1-5.
+        _lorenz_tag = "lorenz_onlyx_dxlin_D_ss-autofirst_aligned_d60"
+
+        def _lorenz_arm(suffix, **overrides):
+            cell = {
+                "gradient_clip": 10.0,
+                "lr_decay_after_cap": "",
+                "lr_decay_epochs": "",
+                "recurrent_init": "",
+                "selection_smoothing_window": "",
+                "_tag_suffix": f"{_lorenz_tag}_{suffix}",
+            }
+            cell.update(overrides)
+            return cell
+
+        row_cells = [
+            _lorenz_arm("arm1_baseline"),
+            _lorenz_arm("arm2_clipoff", gradient_clip=0.0),
+            _lorenz_arm(
+                "arm3_cosine",
+                lr_decay_after_cap="cosine",
+                lr_decay_epochs=100,
+            ),
+            _lorenz_arm("arm4_orthogonal", recurrent_init="orthogonal"),
+            _lorenz_arm(
+                "arm5_allin",
+                lr_decay_after_cap="cosine",
+                lr_decay_epochs=100,
+                recurrent_init="orthogonal",
+            ),
+            _lorenz_arm("arm6_smooth", selection_smoothing_window=5),
+        ]
     # Rows (i)/(i.2): XhroProper coarse 30 s epochs, shuffled val windows
     # stratified per subject (val_split_per_subject=true) so each subject
     # keeps an ~80/20 train/val cut. contiguous_val_split is not
@@ -1045,6 +1140,25 @@ if __name__ == "__main__":
         x_dim = [4]
         dense_x = [4]
 
+    if PLAN_ROWS == "lorenz_d_6arm":
+        # Must stay after the generic Lorenz assignments. dxlin is a blank
+        # dense_x (identity readout), not dense_x = 1.
+        x_dim = [1]
+        dense_x = [""]
+        epochs = [1000]
+        early_stop_patience = [150]
+        patience_rel_delta = [0.001]
+        auto_warm_start = [0.1]
+        warmup_order = ["auto_first"]
+        sampling_ratio = [0.3, 0.6]
+        mask_label = [
+            "Markov_AvgLen15_0.2",
+            "Markov_AvgLen15_0.5",
+        ]
+        val_criteria = ["error_drift_total_varnorm"]
+        observation_process = ["only_x"]
+        seed = [1, 2]
+
     model_params = {
         "RNN": {
             # User
@@ -1135,6 +1249,11 @@ if __name__ == "__main__":
         },
     }
 
+    if PLAN_ROWS == "lorenz_d_6arm":
+        # Seed is the third axis of the 2x2x2 grid. Adding it only here
+        # keeps it out of every other plan's model_params and filenames.
+        model_params["RNN"]["seed"] = seed
+
     # Copy all components of "RNN" to "VRNN", "MT_RNN", and "MT_VRNN"
     # except for the ones that are specific to each model
     for model_name, params in model_params.items():
@@ -1202,6 +1321,22 @@ if __name__ == "__main__":
                 config["val_spectrum_window_len"] = seq
                 config["val_spectrum_tf_steps"] = seq // 2
 
+    # Template keys that must not be added to the shared model_params
+    # lists: a new key there would show up in every other plan's INI.
+    if PLAN_ROWS == "lorenz_d_6arm":
+        _lorenz_fixed = {
+            "feedback_alignment": "aligned",
+            "val_spectrum_n_windows": 10,
+            "val_spectrum_window_len": 1000,
+            "val_spectrum_tf_steps": 500,
+            "val_drift_horizon": 60,
+            "checkpoint_every_n_epochs": 500,
+            "initial_sequence_len": 1000,
+        }
+        for configs in all_configs.values():
+            for config in configs:
+                config.update(_lorenz_fixed)
+
     # Lorenz only, and only when the opt-in flag is set. The default
     # leaves existing generated names unchanged.
     if dataset_name[0] == "Lorenz63" and LORENZ_RHO_RUN_LABEL:
@@ -1221,6 +1356,8 @@ if __name__ == "__main__":
                 _insert_dataframe_option(
                     output_file, "val_split_per_subject", "true"
                 )
+            if PLAN_ROWS == "lorenz_d_6arm":
+                _insert_lorenz_d_only_keys(output_file, config)
 
     # Save parameters in JSON format
     json_params = []
