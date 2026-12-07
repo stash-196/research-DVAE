@@ -935,6 +935,7 @@ if __name__ == "__main__":
             _lorenz_arm("arm4_orthogonal", recurrent_init="orthogonal"),
             _lorenz_arm(
                 "arm5_allin",
+                gradient_clip=0.0,
                 lr_decay_after_cap="cosine",
                 lr_decay_epochs=100,
                 recurrent_init="orthogonal",

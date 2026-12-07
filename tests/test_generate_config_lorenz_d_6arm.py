@@ -31,7 +31,7 @@ ARMS = {
     "arm2_clipoff": (0.0, None, None, None),
     "arm3_cosine": (10.0, "cosine", None, None),
     "arm4_orthogonal": (10.0, None, "orthogonal", None),
-    "arm5_allin": (10.0, "cosine", "orthogonal", None),
+    "arm5_allin": (0.0, "cosine", "orthogonal", None),
     "arm6_smooth": (10.0, None, None, 5),
 }
 _RHO = re.compile(r"pm\d\.\d_pa\d\.\d_rho\d\.\d\d")
