@@ -436,5 +436,104 @@ def test_val_criteria_figure_matches_loss_plot_markers(tmp_path):
         best_epoch=0,
         include_spectrum=True,
     )
-    assert path.endswith("vis_training_val_criteria_unit.png")
-    assert (tmp_path / "vis_training_val_criteria_unit.png").stat().st_size > 0
+    assert path.endswith("vis_training_val_criteria_unit_log.png")
+    assert (tmp_path / "vis_training_val_criteria_unit_log.png").stat().st_size > 0
+    assert not (tmp_path / "vis_training_val_criteria_unit.png").exists()
+    saved = sorted(p.name for p in tmp_path.glob("vis_training_val_*.png"))
+    assert saved == ["vis_training_val_criteria_unit_log.png"]
+
+
+def test_loss_and_val_figures_keep_linear_and_raw_as_opt_in(tmp_path):
+    """Default is one log file. Linear, raw, and both stay available."""
+    from dvae.visualizers.visualize_training_metrics import (
+        visualize_kld_loss,
+        visualize_recon_loss,
+        visualize_total_loss,
+        visualize_val_criteria,
+    )
+
+    loss_kwargs = dict(
+        kl_warm_epochs=[0],
+        auto_warm_epochs=[],
+        noise_warm_epochs=[],
+        sequence_len_epochs=[0],
+        model_name="VRNN",
+        auto_sampling_method="none",
+        noise_sampling_method="none",
+        save_figures_dir=str(tmp_path),
+        tag="unit",
+    )
+    visualize_total_loss([1.0, 0.5], [0.8, 0.4], **loss_kwargs)
+    visualize_recon_loss([1.0, 0.5], [0.8, 0.4], **loss_kwargs)
+    visualize_kld_loss([0.2, 0.1], [0.3, 0.05], **loss_kwargs)
+    assert (tmp_path / "vis_training_loss_unit_log.png").stat().st_size > 0
+    assert (tmp_path / "vis_training_loss_recon_unit_log.png").stat().st_size > 0
+    assert (tmp_path / "vis_training_loss_KLD_unit_log.png").stat().st_size > 0
+    assert not (tmp_path / "vis_training_loss_unit.png").exists()
+    assert not (tmp_path / "vis_training_loss_recon_unit.png").exists()
+    assert not (tmp_path / "vis_training_loss_KLD_unit.png").exists()
+
+    linear = tmp_path / "linear"
+    linear.mkdir()
+    visualize_total_loss(
+        [1.0, 0.5],
+        [0.8, 0.4],
+        **{**loss_kwargs, "save_figures_dir": str(linear), "log_scale": False},
+    )
+    assert (linear / "vis_training_loss_unit.png").is_file()
+    assert not (linear / "vis_training_loss_unit_log.png").exists()
+
+    drift = {
+        "base_error": [1.0, 1.5],
+        "auto_drift": [0.4, 0.2],
+        "error_drift_cross": [0.1, -0.1],
+        "error_drift_total": [1.5, 1.6],
+        "base_error_varnorm": [0.5, 0.75],
+        "auto_drift_varnorm": [0.2, 0.1],
+        "error_drift_cross_varnorm": [0.05, -0.05],
+        "error_drift_total_varnorm": [0.75, 0.8],
+    }
+    criteria_args = (
+        ("recon",),
+        [1.0, 0.4],
+        None,
+        None,
+        [0],
+        [],
+        [],
+        [0],
+        "RNN",
+        "none",
+        "none",
+    )
+    default_dir = tmp_path / "default"
+    default_dir.mkdir()
+    path = visualize_val_criteria(
+        *criteria_args, str(default_dir), "drift", drift=drift
+    )
+    assert path.endswith("vis_training_val_criteria_drift_varnorm_log.png")
+    assert sorted(p.name for p in default_dir.glob("*.png")) == [
+        "vis_training_val_criteria_drift_varnorm_log.png",
+        "vis_training_val_drift_drift_varnorm_log.png",
+    ]
+
+    both_dir = tmp_path / "both"
+    both_dir.mkdir()
+    visualize_val_criteria(
+        *criteria_args,
+        str(both_dir),
+        "drift",
+        drift=drift,
+        drift_norm="both",
+        y_scale="both",
+    )
+    assert sorted(p.name for p in both_dir.glob("*.png")) == [
+        "vis_training_val_criteria_drift.png",
+        "vis_training_val_criteria_drift_log.png",
+        "vis_training_val_criteria_drift_varnorm.png",
+        "vis_training_val_criteria_drift_varnorm_log.png",
+        "vis_training_val_drift_drift.png",
+        "vis_training_val_drift_drift_log.png",
+        "vis_training_val_drift_drift_varnorm.png",
+        "vis_training_val_drift_drift_varnorm_log.png",
+    ]

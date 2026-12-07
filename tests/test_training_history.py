@@ -381,12 +381,9 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     written = regenerate_training_figures(loaded, out)
     names = {Path(path).name for path in written}
     for name in (
-        "vis_training_loss_unit.png",
         "vis_training_loss_unit_log.png",
-        "vis_training_val_criteria_unit.png",
-        "vis_training_loss_recon_unit.png",
+        "vis_training_val_criteria_unit_log.png",
         "vis_training_loss_recon_unit_log.png",
-        "vis_training_loss_KLD_unit.png",
         "vis_training_loss_KLD_unit_log.png",
         "vis_training_delta_kl_cpt_best_state_unit.png",
         "vis_training_history_of_sigma_unit.png",
@@ -396,6 +393,13 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     ):
         assert name in names
         assert (out / name).stat().st_size > 0
+    for name in (
+        "vis_training_loss_unit.png",
+        "vis_training_val_criteria_unit.png",
+        "vis_training_loss_recon_unit.png",
+        "vis_training_loss_KLD_unit.png",
+    ):
+        assert name not in names
     assert captured["n_axes"] == 8
     assert captured["timing_ylabel"] == "seconds"
     assert captured["timing_legend_title"] == "wall time"
@@ -424,7 +428,7 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     assert "gap split threshold: 20" in text
     assert "block mask fraction: 0.05" in text
     assert captured["shift_label"] == "samples"
-    both = captured["both"]
+    both = captured["both_log"]
     assert both["titles"] == [
         "MT_VRNN: recon (selected)",
         "MT_VRNN: spectrum error (selected)",
@@ -460,12 +464,12 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     assert recon_loaded["spectrum_monitored"] is True
     assert "val_criteria_reference" not in recon_loaded
     regenerate_training_figures(recon_loaded, tmp_path / "recon_figs")
-    assert captured["recon"]["titles"] == [
+    assert captured["recon_log"]["titles"] == [
         "MT_VRNN: recon (selected)",
         "MT_VRNN: spectrum error",
     ]
-    assert captured["recon"]["best"] == [2.5, 2.3]
-    assert "MT_VRNN: selection score" not in captured["recon"]["titles"]
+    assert captured["recon_log"]["best"] == [2.5, 2.3]
+    assert "MT_VRNN: selection score" not in captured["recon_log"]["titles"]
 
     legacy = build_training_history(
         end=4,
@@ -484,8 +488,8 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     assert legacy["spectrum_monitored"] is False
     assert legacy["val_metric_reference"] == {"recon": 0.5}
     regenerate_training_figures(legacy, tmp_path / "legacy_figs")
-    assert captured["legacy"]["titles"] == ["RNN: recon (selected)"]
-    assert captured["legacy"]["best"] == [2.5]
+    assert captured["legacy_log"]["titles"] == ["RNN: recon (selected)"]
+    assert captured["legacy_log"]["best"] == [2.5]
 
     drift_series = _series()
     drift_series.update(
@@ -605,7 +609,40 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     assert drift_loaded["val_drift_flip"] == 1000
     assert drift_loaded["drift_monitored"] is True
     assert drift_loaded["val_criteria_reference"]["auto_drift"] == 0.4
-    regenerate_training_figures(drift_loaded, tmp_path / "drift_figs")
+    default_dir = tmp_path / "drift_figs_default"
+    default_written = regenerate_training_figures(drift_loaded, default_dir)
+    default_names = {Path(path).name for path in default_written}
+    assert "vis_training_val_criteria_drift_varnorm_log.png" in default_names
+    assert "vis_training_val_drift_drift_varnorm_log.png" in default_names
+    assert "vis_training_loss_drift_log.png" in default_names
+    assert "vis_training_loss_recon_drift_log.png" in default_names
+    assert "vis_training_loss_KLD_drift_log.png" in default_names
+    for name in (
+        "vis_training_val_criteria_drift.png",
+        "vis_training_val_criteria_drift_log.png",
+        "vis_training_val_criteria_drift_varnorm.png",
+        "vis_training_val_drift_drift.png",
+        "vis_training_val_drift_drift_log.png",
+        "vis_training_val_drift_drift_varnorm.png",
+        "vis_training_loss_drift.png",
+        "vis_training_loss_recon_drift.png",
+        "vis_training_loss_KLD_drift.png",
+    ):
+        assert name not in default_names
+    drift_keys = {
+        key
+        for key in captured
+        if key.startswith("drift") or key.startswith("panels")
+    }
+    assert drift_keys == {"drift_varnorm_log", "panels_varnorm_log"}
+    assert captured["drift_varnorm_log"]["scales"] == ["symlog"] * 5
+    assert captured["panels_varnorm_log"]["scales"] == ["symlog"] * 4
+    regenerate_training_figures(
+        drift_loaded,
+        tmp_path / "drift_figs",
+        drift_norm="both",
+        y_scale="both",
+    )
     assert captured["drift"]["titles"] == [
         "MT_VRNN: recon (selected)",
         "MT_VRNN: spectrum error",
@@ -677,7 +714,7 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
         dataset_stats=_stats(),
     )
     regenerate_training_figures(hidden, tmp_path / "nodrift_figs")
-    assert captured["nodrift"]["titles"] == ["RNN: recon (selected)"]
+    assert captured["nodrift_log"]["titles"] == ["RNN: recon (selected)"]
 
     # The same redraw from a checkpoint loss_log, without using the weights.
     checkpoint = tmp_path / "MT_VRNN_checkpoint.pt"
@@ -687,7 +724,8 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     cli_out = tmp_path / "cli"
     assert main([str(checkpoint), "--out-dir", str(cli_out), "--tag", "cli"]) == 0
     assert (cli_out / "vis_training_delta_kl_cpt_best_state_cli.png").is_file()
-    assert (cli_out / "vis_training_loss_cli.png").is_file()
+    assert (cli_out / "vis_training_loss_cli_log.png").is_file()
+    assert not (cli_out / "vis_training_loss_cli.png").exists()
 
 
 def test_reload_holds_warmup_values_and_zeros_losses():
@@ -710,9 +748,11 @@ def test_old_loss_pickle_still_replots(tmp_path):
     out = tmp_path / "old"
     written = regenerate_training_figures(old, out, tag="old")
     names = {Path(path).name for path in written}
-    assert "vis_training_loss_old.png" in names
+    assert "vis_training_loss_old_log.png" in names
+    assert "vis_training_loss_old.png" not in names
     assert "vis_training_delta_kl_cpt_best_state_old.png" in names
     assert "vis_training_loss_recon_old.png" not in names
+    assert "vis_training_loss_recon_old_log.png" not in names
 
 
 def test_shift_and_nan_recut_stats_are_recorded():

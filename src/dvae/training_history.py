@@ -734,7 +734,9 @@ def _spectrum_for_figure(history, criteria):
     return False, None
 
 
-def regenerate_training_figures(history, save_figures_dir, tag=None, drift_norm="both"):
+def regenerate_training_figures(
+    history, save_figures_dir, tag=None, drift_norm="varnorm", y_scale="log"
+):
     """Redraw the training figures from a history dict. No data and no model.
 
     Parameter heatmaps, the long-sequence batch figure, and the
@@ -744,6 +746,11 @@ def regenerate_training_figures(history, save_figures_dir, tag=None, drift_norm=
     criteria, reconstruction and KL when the model is a VRNN, the combined
     warm-up / patience / windowing figure, and sigma / alpha history when
     those traces are in the file.
+
+    Loss figures are the log-axis file. ``drift_norm`` is ``raw``,
+    ``varnorm`` (default), or ``both``. ``y_scale`` is ``log`` (default,
+    symlog), ``linear``, or ``both``, and applies to the validation
+    criteria figure and the drift-panel figure.
     """
     from dvae.timescale_history import save_plrnn_timescale_figures
     from dvae.visualizers.visualize_training_metrics import (
@@ -828,22 +835,6 @@ def regenerate_training_figures(history, save_figures_dir, tag=None, drift_norm=
         subband_warm_epochs=sub_epochs,
         decorr_warm_epochs=dec_epochs,
     )
-    visualize_total_loss(
-        train_loss,
-        val_loss,
-        kl_warm_epochs,
-        auto_warm_epochs,
-        noise_warm_epochs,
-        sequence_len_epochs,
-        model_name,
-        auto_method,
-        noise_method,
-        save_figures_dir,
-        file_tag,
-        log_scale=True,
-        subband_warm_epochs=sub_epochs,
-        decorr_warm_epochs=dec_epochs,
-    )
     include_spectrum, spectrum = _spectrum_for_figure(history, criteria)
     if spectrum is not None:
         spectrum = spectrum[:n]
@@ -874,6 +865,7 @@ def regenerate_training_figures(history, save_figures_dir, tag=None, drift_norm=
         drift_norm=drift_norm,
         subband_warm_epochs=sub_epochs,
         decorr_warm_epochs=dec_epochs,
+        y_scale=y_scale,
     )
     if model_name in ("VRNN", "MT_VRNN"):
         visualize_recon_loss(
@@ -891,22 +883,6 @@ def regenerate_training_figures(history, save_figures_dir, tag=None, drift_norm=
             subband_warm_epochs=sub_epochs,
             decorr_warm_epochs=dec_epochs,
         )
-        visualize_recon_loss(
-            _series("train_recon"),
-            _series("val_recon"),
-            kl_warm_epochs,
-            auto_warm_epochs,
-            noise_warm_epochs,
-            sequence_len_epochs,
-            model_name,
-            auto_method,
-            noise_method,
-            save_figures_dir,
-            file_tag,
-            log_scale=True,
-            subband_warm_epochs=sub_epochs,
-            decorr_warm_epochs=dec_epochs,
-        )
         visualize_kld_loss(
             _series("train_kl"),
             _series("val_kl"),
@@ -919,22 +895,6 @@ def regenerate_training_figures(history, save_figures_dir, tag=None, drift_norm=
             noise_method,
             save_figures_dir,
             file_tag,
-            subband_warm_epochs=sub_epochs,
-            decorr_warm_epochs=dec_epochs,
-        )
-        visualize_kld_loss(
-            _series("train_kl"),
-            _series("val_kl"),
-            kl_warm_epochs,
-            auto_warm_epochs,
-            noise_warm_epochs,
-            sequence_len_epochs,
-            model_name,
-            auto_method,
-            noise_method,
-            save_figures_dir,
-            file_tag,
-            log_scale=True,
             subband_warm_epochs=sub_epochs,
             decorr_warm_epochs=dec_epochs,
         )
@@ -1058,16 +1018,31 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--drift-norm",
         choices=("raw", "varnorm", "both"),
-        default="both",
+        default="varnorm",
         help=(
-            "Which drift-term figures to write. both saves raw and the "
-            "variance-normalised copies. Default: both."
+            "Which drift-term figures to write. varnorm saves the "
+            "variance-normalised copies when those series are present, "
+            "otherwise raw. both saves raw and varnorm. Default: varnorm."
+        ),
+    )
+    parser.add_argument(
+        "--y-scale",
+        choices=("log", "linear", "both"),
+        default="log",
+        help=(
+            "Y axis for the validation-criteria and drift-panel figures. "
+            "log is symlog and writes one file. both also writes the "
+            "linear copy. Loss figures stay log-axis. Default: log."
         ),
     )
     args = parser.parse_args(argv)
     history = load_training_history(args.history)
     written = regenerate_training_figures(
-        history, args.out_dir, tag=args.tag, drift_norm=args.drift_norm
+        history,
+        args.out_dir,
+        tag=args.tag,
+        drift_norm=args.drift_norm,
+        y_scale=args.y_scale,
     )
     for path in written:
         print(path)

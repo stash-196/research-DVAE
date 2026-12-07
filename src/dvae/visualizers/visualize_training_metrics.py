@@ -692,19 +692,22 @@ def visualize_val_criteria(
     drift=None,
     recon_k=None,
     lyapunov=None,
-    drift_norm="both",
+    drift_norm="varnorm",
     subband_warm_epochs=None,
     decorr_warm_epochs=None,
+    y_scale="log",
 ):
-    """Save both validation layouts, each raw and variance-normalised.
+    """Save the validation layouts, variance-normalised and log-axis by default.
 
-    Each of those is saved on a linear y axis and a symlog y axis.
-    ``drift_norm`` is ``raw``, ``varnorm``, or ``both`` (the default).
-    The variance-normalised files use a ``_varnorm`` suffix, before
-    ``_log`` when both apply. Log axes are symlog, so a negative
-    ``error_drift_cross`` keeps its sign. Lyapunov is one subplot: the
-    finite-time slope, the Rosenstein mean with its across-window std,
-    and the ground-truth line.
+    ``drift_norm`` is ``raw``, ``varnorm`` (the default), or ``both``.
+    When ``varnorm`` is requested and those series are missing, the raw
+    series are written instead. ``y_scale`` is ``log`` (the default, a
+    symlog y axis), ``linear``, or ``both``. It applies to the criteria
+    figure and to the drift-panel figure. The variance-normalised files
+    use a ``_varnorm`` suffix, before ``_log`` when both apply. Log axes
+    are symlog, so a negative ``error_drift_cross`` keeps its sign.
+    Lyapunov is one subplot: the finite-time slope, the Rosenstein mean
+    with its across-window std, and the ground-truth line.
     """
     plt.clf()
     common = dict(
@@ -734,9 +737,21 @@ def visualize_val_criteria(
         modes.append((True, "_varnorm"))
     if not modes:
         modes.append((False, ""))
+    if y_scale == "linear":
+        y_scales = ((False, ""),)
+    elif y_scale == "log":
+        y_scales = ((True, "_log"),)
+    elif y_scale == "both":
+        y_scales = ((False, ""), (True, "_log"))
+    else:
+        raise ValueError(
+            "y_scale must be 'log', 'linear', or 'both', not {!r}.".format(
+                y_scale
+            )
+        )
     fig_file = None
     for normalized, norm_suffix in modes:
-        for log_scale, log_suffix in ((False, ""), (True, "_log")):
+        for log_scale, log_suffix in y_scales:
             fig = build_val_criteria_figure(
                 **common, log_scale=log_scale, normalized=normalized
             )
@@ -765,7 +780,7 @@ def visualize_val_criteria(
         for normalized, norm_suffix in modes:
             if _drift_arrays(drift, normalized=normalized) is None:
                 continue
-            for log_scale, log_suffix in ((False, ""), (True, "_log")):
+            for log_scale, log_suffix in y_scales:
                 fig = build_drift_panels_figure(
                     **panel_kwargs, log_scale=log_scale, normalized=normalized
                 )
@@ -789,7 +804,7 @@ def visualize_total_loss(
     noise_sampling_method,
     save_figures_dir,
     tag,
-    log_scale=False,
+    log_scale=True,
     subband_warm_epochs=None,
     decorr_warm_epochs=None,
 ):
@@ -834,7 +849,7 @@ def visualize_recon_loss(
     noise_sampling_method,
     save_figures_dir,
     tag,
-    log_scale=False,
+    log_scale=True,
     subband_warm_epochs=None,
     decorr_warm_epochs=None,
 ):
@@ -881,7 +896,7 @@ def visualize_kld_loss(
     noise_sampling_method,
     save_figures_dir,
     tag,
-    log_scale=False,
+    log_scale=True,
     subband_warm_epochs=None,
     decorr_warm_epochs=None,
 ):

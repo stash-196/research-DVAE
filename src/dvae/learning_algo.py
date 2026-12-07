@@ -3029,22 +3029,6 @@ class LearningAlgorithm:
                             epoch, ", ".join(drift_figures)
                         )
                     )
-                visualize_total_loss(
-                    train_loss[: epoch + 1],
-                    val_loss[: epoch + 1],
-                    kl_warm_epochs,
-                    auto_warm_epochs,
-                    noise_warm_epochs,
-                    sequence_len_epochs,
-                    self.model_name,
-                    self.autonomous_sampling_method,
-                    self.noise_sampling_method,
-                    save_figures_dir,
-                    tag,
-                    log_scale=True,
-                    subband_warm_epochs=subband_line_epochs,
-                    decorr_warm_epochs=decorr_line_epochs,
-                )
 
                 if self.model_name in ["VRNN", "MT_VRNN"]:
                     visualize_recon_loss(
@@ -3062,22 +3046,6 @@ class LearningAlgorithm:
                         subband_warm_epochs=subband_line_epochs,
                         decorr_warm_epochs=decorr_line_epochs,
                     )
-                    visualize_recon_loss(
-                        train_recon[: epoch + 1],
-                        val_recon[: epoch + 1],
-                        kl_warm_epochs,
-                        auto_warm_epochs,
-                        noise_warm_epochs,
-                        sequence_len_epochs,
-                        self.model_name,
-                        self.autonomous_sampling_method,
-                        self.noise_sampling_method,
-                        save_figures_dir,
-                        tag,
-                        log_scale=True,
-                        subband_warm_epochs=subband_line_epochs,
-                        decorr_warm_epochs=decorr_line_epochs,
-                    )
                     visualize_kld_loss(
                         train_kl[: epoch + 1],
                         val_kl[: epoch + 1],
@@ -3090,22 +3058,6 @@ class LearningAlgorithm:
                         self.noise_sampling_method,
                         save_figures_dir,
                         tag,
-                        subband_warm_epochs=subband_line_epochs,
-                        decorr_warm_epochs=decorr_line_epochs,
-                    )
-                    visualize_kld_loss(
-                        train_kl[: epoch + 1],
-                        val_kl[: epoch + 1],
-                        kl_warm_epochs,
-                        auto_warm_epochs,
-                        noise_warm_epochs,
-                        sequence_len_epochs,
-                        self.model_name,
-                        self.autonomous_sampling_method,
-                        self.noise_sampling_method,
-                        save_figures_dir,
-                        tag,
-                        log_scale=True,
                         subband_warm_epochs=subband_line_epochs,
                         decorr_warm_epochs=decorr_line_epochs,
                     )
