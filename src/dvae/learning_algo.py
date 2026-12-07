@@ -92,7 +92,6 @@ from dvae.warmup_curriculum import (
     ABS_IMPROVEMENT_FLOOR,
     WarmupCurriculum,
     format_patience,
-    improvement_threshold,
     patience_rel_delta_from_config,
     warmup_action,
     warmup_settings_from_config,
@@ -143,6 +142,20 @@ from dvae.checkpoint_state import (
     clone_optimizer_state_dict,
     curriculum_state_at_best_epoch,
     restore_rng_state,
+)
+from dvae.eval.heldout_test_metrics import run_heldout_test_eval
+from dvae.lr_schedule import (
+    apply_lr_multiplier,
+    at_auto_cap,
+    learning_rate_multiplier,
+    lr_decay_from_config,
+)
+from dvae.mask_stats import EpochFeedStats, global_grad_norm
+from dvae.recurrent_init import recurrent_init_from_config
+from dvae.selection_smoothing import (
+    ScoreSmoother,
+    smoothing_window_from_config,
+    step_selection,
 )
 from dvae.visualizers.spectrum_comparison import dataset_sampling_freq_hz
 import subprocess
@@ -249,6 +262,37 @@ def overlay_nan_autonomous(batch_data, selector):
         torch.ones((), device=selector.device, dtype=selector.dtype),
         selector,
     )
+
+
+def resolve_heldout_windows(cfg, n_windows, window_len, tf_steps, horizon):
+    """Window protocol for the held-out test score.
+
+    Uses the validation windows when training already built them.
+    Otherwise the same config keys and defaults as that setup.
+    """
+    if n_windows is None:
+        n_windows = parse_optional_int(
+            cfg.get("Training", "val_spectrum_n_windows", fallback=None),
+            10,
+            "val_spectrum_n_windows",
+        )
+    if window_len is None:
+        window_len = parse_optional_int(
+            cfg.get("Training", "val_spectrum_window_len", fallback=None),
+            2000,
+            "val_spectrum_window_len",
+        )
+    if tf_steps is None:
+        tf_steps = parse_optional_int(
+            cfg.get("Training", "val_spectrum_tf_steps", fallback=None),
+            1000,
+            "val_spectrum_tf_steps",
+        )
+    if horizon is None:
+        horizon = parse_val_drift_horizon(
+            cfg.get("Training", "val_drift_horizon", fallback=None)
+        )
+    return int(n_windows), int(window_len), int(tf_steps), int(horizon)
 
 
 def run_post_training_eval(eval_file, save_file, save_dir, logger):
@@ -458,6 +502,12 @@ class LearningAlgorithm:
         self.tie_noise_to_auto = self.cfg.getboolean(
             "Training", "tie_noise_to_auto", fallback=False
         )  # True: force noise_warm = auto_warm (for tied ablations)
+        # All three default off. Blank and missing match a config that
+        # never had the keys: constant lr, raw selection score, the
+        # cell's own init (no extra RNG draw).
+        self.lr_decay = lr_decay_from_config(self.cfg)
+        self.selection_smoothing_window = smoothing_window_from_config(self.cfg)
+        self.recurrent_init = recurrent_init_from_config(self.cfg)
         # Only scheduled sampling ramps. alternating_blocks is fixed from epoch 0.
         self.enable_autonomous_warmup = self.autonomous_sampling_method == "ss"
         self.enable_noise_warmup = self.enable_autonomous_warmup and self.cfg.get(
@@ -923,8 +973,11 @@ class LearningAlgorithm:
             for log in self.model.get_info():
                 logger.info(log)
 
-        # Init optimizer
+        # Init optimizer. Snapshot the original lrs before a checkpoint
+        # load replaces them with a decayed value, so a resume rebuilds
+        # the same sequence from the cap epoch.
         optimizer = self.init_optimizer()
+        base_lrs = [float(group["lr"]) for group in optimizer.param_groups]
 
         # Create initial data loader with the starting sequence length
         initial_sequence_len = training_initial_sequence_len(self.cfg)
@@ -997,6 +1050,10 @@ class LearningAlgorithm:
         self._latest_drift_steps = None
         self._latest_drift_steps_varnorm = None
         self._embed_tau, self._embed_dim = _get_delay_params(self.dataset_name)
+        self._heldout_n_windows = None
+        self._heldout_window_len = None
+        self._heldout_tf_steps = None
+        self._heldout_horizon = None
         if self._monitor_spectrum:
             n_windows = parse_optional_int(
                 self.cfg.get("Training", "val_spectrum_n_windows", fallback=None),
@@ -1022,6 +1079,10 @@ class LearningAlgorithm:
             self._drift_horizon = parse_val_drift_horizon(
                 self.cfg.get("Training", "val_drift_horizon", fallback=None)
             )
+            self._heldout_n_windows = int(n_windows)
+            self._heldout_window_len = int(window_len)
+            self._heldout_tf_steps = int(tf_steps)
+            self._heldout_horizon = int(self._drift_horizon)
             enforce_drift_span(window_len, tf_steps, self._drift_horizon)
             min_observed = parse_unit_interval(
                 self.cfg.get("Training", "val_window_tf_min_observed", fallback=None),
@@ -1228,6 +1289,9 @@ class LearningAlgorithm:
         # Create python list for loss
         loss_log = None
         sigmas_history = None
+        # Set only when a latest checkpoint actually loads. A missing
+        # p_auto_cap_epoch key is not the same as an explicit null.
+        resume_extra = {}
 
         def new_sigmas_history():
             """One row per entry of the shared sigmas parameter."""
@@ -1330,6 +1394,12 @@ class LearningAlgorithm:
                         ),
                         "cpt_patience": cpt_patience,
                     }
+                    resume_extra = {
+                        "has_cap": "p_auto_cap_epoch" in checkpoint,
+                        "cap": checkpoint.get("p_auto_cap_epoch"),
+                        "has_window": "selection_score_window" in checkpoint,
+                        "window": checkpoint.get("selection_score_window"),
+                    }
                     logger.info(
                         "Resuming from latest checkpoint: completed epoch "
                         "{}, continuing at epoch {}.".format(
@@ -1346,6 +1416,7 @@ class LearningAlgorithm:
                     latest_ckpt = None
                     resume_rng = None
                     pending_curriculum = None
+                    resume_extra = {}
             if latest_ckpt is None:
                 checkpoint = _load_pt(cp_file)
                 self.model.load_state_dict(checkpoint["model_state_dict"])
@@ -1506,6 +1577,25 @@ class LearningAlgorithm:
         )
         subband_loss_weight_values = series_or_new(
             loss_log, "subband_loss_weight_values", epochs, fill="hold"
+        )
+        # Optional diagnostics. Missing keys on an old checkpoint stay 0
+        # until this run overwrites the epochs it actually trains.
+        learning_rate_epochs = series_or_new(loss_log, "learning_rate", epochs)
+        selection_score_raw_epochs = series_or_new(
+            loss_log, "selection_score_raw", epochs
+        )
+        selection_score_smoothed_epochs = series_or_new(
+            loss_log, "selection_score_smoothed", epochs
+        )
+        obs_rate_epochs = series_or_new(loss_log, "obs_rate", epochs)
+        mean_auto_stretch_epochs = series_or_new(
+            loss_log, "mean_auto_stretch", epochs
+        )
+        max_auto_stretch_epochs = series_or_new(
+            loss_log, "max_auto_stretch", epochs
+        )
+        grad_norm_preclip_epochs = series_or_new(
+            loss_log, "grad_norm_preclip", epochs
         )
         train_decorr = series_or_new(loss_log, "train_decorr", epochs)
         val_decorr = series_or_new(loss_log, "val_decorr", epochs)
@@ -1784,6 +1874,40 @@ class LearningAlgorithm:
         )
         dataset_stats = snapshot_window_stats(train_dataloader.dataset)
 
+        score_smoother = ScoreSmoother(self.selection_smoothing_window)
+        if resume_extra.get("has_window"):
+            score_smoother.load(resume_extra.get("window") or [])
+        # Cap epoch is the first epoch that trains at auto_warm_limit.
+        # A later window bump that drops auto does not clear it. Decay
+        # stays a function of this epoch. Warm-up off never "reaches" it,
+        # so selected_before_cap stays true and the lr is untouched.
+        p_auto_cap_epoch = None
+        if resume_extra.get("has_cap"):
+            restored_cap = resume_extra.get("cap")
+            p_auto_cap_epoch = (
+                None if restored_cap is None else int(restored_cap)
+            )
+            logger.info(
+                "Restored p_auto cap epoch {}.".format(
+                    "none" if p_auto_cap_epoch is None else p_auto_cap_epoch
+                )
+            )
+        elif (
+            self.enable_autonomous_warmup
+            and at_auto_cap(current_auto_warm, self.auto_warm_limit)
+        ):
+            # Fresh start already at the cap, or a legacy checkpoint that
+            # was already there and did not store the epoch. Decay is off
+            # unless the config asks for it, so an old run's lr is unchanged.
+            p_auto_cap_epoch = int(start_epoch + 1)
+            logger.info(
+                "Autonomous warm-up is already at p_auto cap {:.6g}; "
+                "first epoch at the cap is {}.".format(
+                    self.auto_warm_limit, p_auto_cap_epoch
+                )
+            )
+        heldout_box = [None]
+
         def history_at(end):
             logged = {
                 "train_loss": train_loss,
@@ -1800,7 +1924,7 @@ class LearningAlgorithm:
                 logged["val_spectrum_skipped"] = self._val_spectrum_skipped
                 if self._val_fixed_recon is not None:
                     logged["val_fixed_recon"] = self._val_fixed_recon
-            return build_training_history(
+            history = build_training_history(
                 end=end,
                 model_name=self.model_name,
                 tag=tag,
@@ -1856,6 +1980,13 @@ class LearningAlgorithm:
                     "val_decorr": val_decorr,
                     "decorr_warm_values": decorr_warm_values,
                     "decorr_loss_weight_values": decorr_loss_weight_values,
+                    "learning_rate": learning_rate_epochs,
+                    "selection_score_raw": selection_score_raw_epochs,
+                    "selection_score_smoothed": selection_score_smoothed_epochs,
+                    "obs_rate": obs_rate_epochs,
+                    "mean_auto_stretch": mean_auto_stretch_epochs,
+                    "max_auto_stretch": max_auto_stretch_epochs,
+                    "grad_norm_preclip": grad_norm_preclip_epochs,
                 },
                 subband_enabled=self._regularizers.subband_on,
                 decorr_enabled=self._regularizers.decorr_on,
@@ -1867,6 +1998,19 @@ class LearningAlgorithm:
                 ),
                 a_sigmas_history=a_sigmas_history,
             )
+            before_cap = p_auto_cap_epoch is None or int(cur_best_epoch) < int(
+                p_auto_cap_epoch
+            )
+            history["p_auto_cap_epoch"] = (
+                None if p_auto_cap_epoch is None else int(p_auto_cap_epoch)
+            )
+            history["selected_before_cap"] = bool(before_cap)
+            history["selection_score_window"] = [
+                float(value) for value in score_smoother.state()
+            ]
+            if heldout_box[0] is not None:
+                history["heldout_test"] = dict(heldout_box[0])
+            return history
 
         def store_metric_times(epoch_index):
             metric_times = getattr(self, "_epoch_metric_times", {})
@@ -1965,6 +2109,14 @@ class LearningAlgorithm:
                     "_any_selection_eligible": bool(
                         self._any_selection_eligible
                     ),
+                    "p_auto_cap_epoch": (
+                        None
+                        if p_auto_cap_epoch is None
+                        else int(p_auto_cap_epoch)
+                    ),
+                    "selection_score_window": [
+                        float(value) for value in score_smoother.state()
+                    ],
                     "loss_log": logged,
                     "rng_state": capture_rng_state(),
                 },
@@ -1990,6 +2142,25 @@ class LearningAlgorithm:
         stopped_early = False
         for epoch in range(start_epoch + 1, epochs):
             ran_epoch = True
+            # Fixed schedule from the cap epoch. Off leaves the param-group
+            # lrs alone, including a value restored from an old checkpoint.
+            if self.lr_decay.enabled:
+                apply_lr_multiplier(
+                    optimizer,
+                    base_lrs,
+                    learning_rate_multiplier(
+                        epoch, p_auto_cap_epoch, self.lr_decay
+                    ),
+                )
+            learning_rate_epochs[epoch] = float(optimizer.param_groups[0]["lr"])
+            logger.info(
+                "Epoch: {} learning rate {:.8g}".format(
+                    epoch, learning_rate_epochs[epoch]
+                )
+            )
+            mask_acc = EpochFeedStats()
+            preclip_sum = 0.0
+            preclip_n = 0
             # The bump that ends this epoch increments auto_kl_done afterwards,
             # so the loss of the trigger epoch still uses the previous scale.
             # A disabled term stores a zero scale and a zero weight. The
@@ -2160,6 +2331,15 @@ class LearningAlgorithm:
                         noise_selector *= 1 - model_mode_selector
                     elif self.noise_target in ["ar_only", "hybrid_ar"]:
                         noise_selector *= model_mode_selector
+
+                # What this step actually fed. t=0 ignores the selector.
+                # A noise draw above 0, or a NaN forced to autonomous, is
+                # not an observation. Selector is (T, B, D); batch is (B, T, D).
+                mask_acc.update(
+                    observed=~batch_data.permute(1, 0, 2).isnan(),
+                    selector=model_mode_selector,
+                    noise_selector=noise_selector,
+                )
 
                 # END: Compute masked batch std for adaptive noise #####################
                 print(
@@ -2333,9 +2513,11 @@ class LearningAlgorithm:
                     logger.info(
                         f"[Learning Algo][epoch{epoch}] Gradient clipping: {self.gradient_clip}"
                     )
-                    # Actually perform gradient clipping
-                    torch.nn.utils.clip_grad_norm_(
-                        self.model.parameters(), self.gradient_clip
+                    # clip_grad_norm_ returns the global L2 before the clip.
+                    preclip = float(
+                        torch.nn.utils.clip_grad_norm_(
+                            self.model.parameters(), self.gradient_clip
+                        )
                     )
 
                     # store the clipped gradients
@@ -2350,6 +2532,12 @@ class LearningAlgorithm:
                     logger.info(
                         f"[Learning Algo][epoch{epoch}] Gradient norm clipped from {grad_norm} to {clipped_grad_norm}, parameter norm: {parameter_norm}"
                     )
+                else:
+                    # Same global L2 clip_grad_norm_ would have returned.
+                    # Does not scale the gradients and does not draw RNG.
+                    preclip = global_grad_norm(self.model.parameters())
+                preclip_sum += float(preclip)
+                preclip_n += 1
 
                 optimizer.step()
                 # profiler.step()
@@ -2369,6 +2557,12 @@ class LearningAlgorithm:
 
             sync_cuda(self.device)
             time_train[epoch] = time.perf_counter() - train_t0
+            grad_norm_preclip_epochs[epoch] = (
+                preclip_sum / preclip_n if preclip_n else float("nan")
+            )
+            obs_rate_epochs[epoch] = mask_acc.observation_rate()
+            mean_auto_stretch_epochs[epoch] = mask_acc.mean_stretch()
+            max_auto_stretch_epochs[epoch] = mask_acc.max_stretch()
 
             # Validation
             sync_cuda(self.device)
@@ -2641,30 +2835,36 @@ class LearningAlgorithm:
             )
             store_metric_times(epoch)
 
-            # Save the best model
-            new_best = False
+            # Save the best model. Smoothing off uses selection_value, the
+            # same number as before (recon-only is already that value).
+            # The warm-up flag clears the smoother with the best-score
+            # reset, including a skipped epoch, so pre-bump scores do not
+            # carry. The flag itself stays set when the epoch is skipped,
+            # matching the historical reset.
             selection_skipped = bool(self._selection_skipped)
+            pending_reset = bool(warm_up_happened)
+            # Skipped epochs stay ineligible: they do not replace the best
+            # score and they do not clear the warm-up flag. step_selection
+            # applies the same rule to the smoothed decision.
             if warm_up_happened and not selection_skipped:
                 logger.info("Warm-up happened, saving the best model")
                 warm_up_happened = False
-                if self._val_criteria == ("recon",):
-                    best_val_loss = selection_recon_value(self, epoch, val_loss)
-                else:
-                    best_val_loss = selection_value
-                best_state_dict = clone_module_state_dict(self.model.state_dict())
-                best_optim_dict = clone_optimizer_state_dict(optimizer.state_dict())
-                cur_best_epoch = epoch
-                new_best = True
-
-            # identify the delta between current val_loss and best_val_loss
-            # recon keeps the historical comparison exactly.
-            if selection_skipped:
-                delta = float("nan")
-            elif self._val_criteria == ("recon",):
-                delta = selection_recon_value(self, epoch, val_loss) - best_val_loss
-            else:
-                delta = selection_value - best_val_loss
+            step = step_selection(
+                selection_value,
+                smoother=score_smoother,
+                best=best_val_loss,
+                cpt_patience=cpt_patience,
+                rel_delta=patience_rel_delta,
+                reset=pending_reset,
+                skipped=selection_skipped,
+                abs_floor=abs_improvement_floor,
+            )
+            best_val_loss = step.best
+            cpt_patience = step.cpt_patience
+            delta = step.delta
             delta_per_epoch[epoch] = delta
+            selection_score_raw_epochs[epoch] = step.raw
+            selection_score_smoothed_epochs[epoch] = step.smoothed
             # calculate the rolling average of delta if the window size is reached
             if epoch >= delta_rolling_window_size:
                 delta_rolling_average = np.mean(
@@ -2673,28 +2873,18 @@ class LearningAlgorithm:
             else:
                 delta_rolling_average = np.mean(delta_per_epoch)
 
-            # Save the best model, update patience and best_val_loss
-            # A skipped epoch is never an improvement: patience still counts it.
-            # Threshold uses the best after the warm-up reset above.
-            delta_threshold = improvement_threshold(
-                best_val_loss,
-                patience_rel_delta,
-                abs_floor=abs_improvement_floor,
-            )
+            delta_threshold = step.threshold
             improvement_threshold_epochs[epoch] = delta_threshold
+            # Same comparison the unsmoothed loop used. delta is the
+            # smoothed decision minus the best, so a window of N>1 still
+            # drives patience. NaN (a skipped epoch) is not an improvement.
             improved = (not selection_skipped) and delta < -delta_threshold
-            if improved:
-                cpt_patience = 0
-                if self._val_criteria == ("recon",):
-                    best_val_loss = selection_recon_value(self, epoch, val_loss)
-                else:
-                    best_val_loss = selection_value
+            new_best = step.new_best
+            if new_best:
                 best_state_dict = clone_module_state_dict(self.model.state_dict())
                 best_optim_dict = clone_optimizer_state_dict(optimizer.state_dict())
                 cur_best_epoch = epoch
-                new_best = True
-            else:
-                cpt_patience += 1
+            if not improved:
                 print(
                     f"[Learning Algo][epoch{epoch}] Updated cpt_patience: {cpt_patience}"
                 )
@@ -2706,18 +2896,35 @@ class LearningAlgorithm:
             logger.info(
                 format_selection_line(
                     epoch,
-                    selection_value,
+                    step.decision,
                     selection_raw,
                     selection_norm,
                     improved,
                 )
             )
+            logger.info(
+                "Epoch: {} selection raw {:.6g} smoothed {:.6g}".format(
+                    epoch, step.raw, step.smoothed
+                )
+            )
             if new_best:
                 logger.info(
                     format_new_best_line(
-                        epoch, selection_value, selection_raw, selection_norm
+                        epoch, step.decision, selection_raw, selection_norm
                     )
                 )
+            logger.info(
+                "Epoch: {} p_auto {:.6g} obs_rate {:.6g} mean_auto_stretch {:.6g} "
+                "max_auto_stretch {:.6g} grad_norm_preclip {:.6g} lr {:.8g}".format(
+                    epoch,
+                    float(current_auto_warm),
+                    float(obs_rate_epochs[epoch]),
+                    float(mean_auto_stretch_epochs[epoch]),
+                    float(max_auto_stretch_epochs[epoch]),
+                    float(grad_norm_preclip_epochs[epoch]),
+                    float(learning_rate_epochs[epoch]),
+                )
+            )
 
             # Store the warm-up values
             kl_warm_values[epoch] = current_kl_warm
@@ -2911,6 +3118,21 @@ class LearningAlgorithm:
                     logger.info(format_bump_line(row))
             if self.tie_noise_to_auto:
                 current_noise_warm = current_auto_warm
+            # The bump that lands on the cap trains the next epoch at it.
+            # A later reset of auto does not clear this epoch: the decay
+            # is a fixed schedule from the first time the cap was reached.
+            if (
+                p_auto_cap_epoch is None
+                and self.enable_autonomous_warmup
+                and at_auto_cap(current_auto_warm, self.auto_warm_limit)
+            ):
+                p_auto_cap_epoch = int(epoch + 1)
+                logger.info(
+                    "Autonomous warm-up reached p_auto cap {:.6g}; "
+                    "first epoch at the cap is {}.".format(
+                        self.auto_warm_limit, p_auto_cap_epoch
+                    )
+                )
             cpt_patience_epochs[epoch] = cpt_patience
             best_state_epochs[epoch] = cur_best_epoch
 
@@ -3557,6 +3779,47 @@ class LearningAlgorithm:
             save_dir, self.model_name + "_final_epoch" + str(cur_best_epoch) + ".pt"
         )
         torch.save(best_state_dict, save_file)
+
+        # Held-out test at the selected best epoch. A missing split or a
+        # scoring error is logged and does not discard the saved model.
+        n_win, win_len, tf_held, horizon_held = resolve_heldout_windows(
+            self.cfg,
+            self._heldout_n_windows,
+            self._heldout_window_len,
+            self._heldout_tf_steps,
+            self._heldout_horizon,
+        )
+        selected_before_cap = p_auto_cap_epoch is None or int(
+            cur_best_epoch
+        ) < int(p_auto_cap_epoch)
+        logger.info(
+            "selected_before_cap={} p_auto_cap_epoch={} best_epoch={}".format(
+                bool(selected_before_cap),
+                "none" if p_auto_cap_epoch is None else int(p_auto_cap_epoch),
+                int(cur_best_epoch),
+            )
+        )
+        heldout_box[0] = run_heldout_test_eval(
+            self.model,
+            best_state_dict,
+            dataset_name=self.dataset_name,
+            dataset_config=dataset_config,
+            save_dir=save_dir,
+            n_windows=n_win,
+            window_len=win_len,
+            tf_steps=tf_held,
+            horizon=horizon_held,
+            device=self.device,
+            observation_process=getattr(
+                dataset_config, "observation_process", None
+            ),
+            embed_dim=self._embed_dim,
+            embed_tau=self._embed_tau,
+            best_epoch=int(cur_best_epoch),
+            cap_epoch=p_auto_cap_epoch,
+            selected_before_cap=bool(selected_before_cap),
+            logger=logger,
+        )
 
         # Save the training loss and validation loss, including every series
         # the training figures use. Slice after the copy so the final alpha

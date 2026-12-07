@@ -347,6 +347,18 @@ def build_training_history(
         history["val_spectrum_skipped"] = _slice_1d(
             series["val_spectrum_skipped"], end
         )
+    # Epoch diagnostics. Absent on callers that only pass EPOCH_SERIES_KEYS.
+    for key in (
+        "learning_rate",
+        "selection_score_raw",
+        "selection_score_smoothed",
+        "obs_rate",
+        "mean_auto_stretch",
+        "max_auto_stretch",
+        "grad_norm_preclip",
+    ):
+        if key in series:
+            history[key] = _slice_1d(series[key], end)
     for key in OPTIONAL_HISTORY_KEYS:
         if key in series:
             history[key] = _slice_1d(series[key], end)

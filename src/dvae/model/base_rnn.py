@@ -11,6 +11,7 @@ from dvae.utils.model_mode_selector import prepare_mode_selector
 from dvae.model.base_model import BaseModel
 from dvae.model.hidden_block import install_hidden_block, masked_vanilla_step
 from dvae.model.plrnn import PLRNN, shPLRNN, shPLRNN_wo_A
+from dvae.recurrent_init import apply_recurrent_init, recurrent_init_from_config
 from collections import deque
 
 
@@ -128,17 +129,24 @@ class BaseRNN(BaseModel):
     def _build_recurrence(self):
         input_dim = self.dense_x[-1] if self.dense_x else self.x_dim
         if self.type_rnn == "LSTM":
-            return nn.LSTM(input_dim, self.dim_rnn, self.num_rnn)
+            cell = nn.LSTM(input_dim, self.dim_rnn, self.num_rnn)
         elif self.type_rnn == "RNN":
-            return nn.RNN(input_dim, self.dim_rnn, self.num_rnn)
+            cell = nn.RNN(input_dim, self.dim_rnn, self.num_rnn)
         elif self.type_rnn == "PLRNN":
-            return PLRNN(input_dim, self.dim_rnn, self.num_rnn)
+            cell = PLRNN(input_dim, self.dim_rnn, self.num_rnn)
         elif self.type_rnn == "shPLRNN":
-            return shPLRNN(
+            cell = shPLRNN(
                 input_dim, self.dim_rnn, self.hidden_sh_size, self.num_rnn
             )
         else:
             raise ValueError(f"Unsupported RNN type!: {self.type_rnn}")
+        # Default draws nothing. Orthogonal runs before install_hidden_block
+        # so a block mask can put the hard zeros back. shPLRNN orthogonalizes
+        # W1 and W2 (the hidden-to-hidden factors), not diagonal A.
+        apply_recurrent_init(
+            cell, self.type_rnn, recurrent_init_from_config(self.cfg)
+        )
+        return cell
 
     def alphas_per_unit(self):
         """Per-unit timescales when the cell has them (diagonal A on PLRNN/shPLRNN).

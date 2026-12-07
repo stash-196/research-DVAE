@@ -73,7 +73,9 @@ def _train(tmp_path, monkeypatch, nan_calls, epochs=5):
 def test_nan_spectrum_epochs_never_best_and_patience_counts(tmp_path, monkeypatch):
     run_dir, history, caught, n_calls, algo = _train(tmp_path, monkeypatch, {0, 1}, epochs=5)
     spec = np.asarray(history["val_spectrum"], dtype=float)
-    assert n_calls == spec.size == 5
+    assert spec.size == 5
+    # One call per training epoch, plus the held-out test score after the loop.
+    assert n_calls == spec.size + 1
     assert np.isnan(spec[:2]).all()
     assert np.isfinite(spec[2:]).all()
     skipped = np.asarray(history["val_spectrum_skipped"], dtype=float)

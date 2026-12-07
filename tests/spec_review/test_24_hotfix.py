@@ -409,10 +409,16 @@ def test_train_reaches_window_bump_metrics_figures_and_checkpoint(
     tmp_path, kind, monkeypatch
 ):
     run_dir, launches = _run_train(tmp_path, kind, monkeypatch)
-    assert launches, kind
-    argv = launches[0]
-    assert argv[0] == sys.executable
-    assert argv[1].endswith("eval_signal.py")
+    # Held-out GMM KL can Popen `sysctl` (loky core count) before eval_signal.
+    eval_launches = [
+        argv
+        for argv in launches
+        if len(argv) > 1
+        and argv[0] == sys.executable
+        and str(argv[1]).endswith("eval_signal.py")
+    ]
+    assert len(eval_launches) == 1, (kind, launches)
+    argv = eval_launches[0]
     assert "--saved_dict" in argv
     assert list(run_dir.glob("*_checkpoint.pt"))
     assert list(run_dir.glob("*_final_epoch*.pt"))

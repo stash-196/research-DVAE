@@ -43,6 +43,64 @@ def generate_config_file(
     return output_file
 
 
+# Opt-in Lorenz run label. False leaves every generated tag unchanged.
+# Set True to append pm{p_miss}_pa{p_auto cap}_rho{(1-p_miss)*(1-cap)}
+# on Lorenz63 rows only.
+LORENZ_RHO_RUN_LABEL = False
+
+
+def rho_run_label(p_miss, p_auto_cap) -> str:
+    """Label ``pm0.2_pa0.3_rho0.56`` from p_miss and the p_auto cap.
+
+    rho is ``(1 - p_miss) * (1 - p_auto_cap)``, printed to two decimals.
+    """
+    miss = float(p_miss)
+    cap = float(p_auto_cap)
+    rho = (1.0 - miss) * (1.0 - cap)
+    return "pm{:.1f}_pa{:.1f}_rho{:.2f}".format(miss, cap, rho)
+
+
+def lorenz_rho_tag_suffix(mask_label, p_auto_cap) -> str:
+    """Rho suffix for one Lorenz row, or "" when p_miss cannot be read.
+
+    ``mask_label`` like ``Markov_AvgLen15_0.2`` stores p_miss in the last
+    underscore field. A blank or ``None`` label adds nothing, so existing
+    non-Lorenz names are unchanged when this is not called.
+    """
+    if mask_label is None or p_auto_cap is None:
+        return ""
+    text = str(mask_label).strip()
+    if text == "" or text.lower() == "none":
+        return ""
+    if str(p_auto_cap).strip() == "":
+        return ""
+    tail = text.split("_")[-1]
+    try:
+        p_miss = float(tail)
+    except (TypeError, ValueError):
+        return ""
+    return rho_run_label(p_miss, p_auto_cap)
+
+
+def _append_lorenz_rho_tag(config) -> None:
+    """Append the rho label once, and only when ``LORENZ_RHO_RUN_LABEL`` is set.
+
+    The default is a no-op so existing generated names stay as they are.
+    """
+    if not LORENZ_RHO_RUN_LABEL:
+        return
+    suffix = lorenz_rho_tag_suffix(
+        config.get("mask_label"), config.get("sampling_ratio")
+    )
+    if not suffix:
+        return
+    tag = "" if config.get("tag") is None else str(config.get("tag"))
+    marker = "_" + suffix
+    if tag.endswith(marker):
+        return
+    config["tag"] = suffix if tag == "" else tag + marker
+
+
 def _insert_dataframe_option(path, key, value):
     """Insert a [DataFrame] key without rewriting or restyling the INI."""
     with open(path, "r") as handle:
@@ -1143,6 +1201,13 @@ if __name__ == "__main__":
                 seq = int(config["sequence_len"])
                 config["val_spectrum_window_len"] = seq
                 config["val_spectrum_tf_steps"] = seq // 2
+
+    # Lorenz only, and only when the opt-in flag is set. The default
+    # leaves existing generated names unchanged.
+    if dataset_name[0] == "Lorenz63" and LORENZ_RHO_RUN_LABEL:
+        for configs in all_configs.values():
+            for config in configs:
+                _append_lorenz_rho_tag(config)
 
     for model_name, configs in all_configs.items():
         print(f"Number of configurations for {model_name}: {len(configs)}")
