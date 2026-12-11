@@ -9,6 +9,7 @@ import matplotlib
 
 matplotlib.use("Agg")
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 import torch
@@ -550,6 +551,92 @@ def test_drift_layouts_share_range_and_keep_markers():
     for ax in list(panels.axes) + list(log_panels.axes):
         colors = _warmup_colors(ax)
         assert "c" in colors and "r" in colors and "m" in colors
+
+
+def _column_axes(fig, col):
+    chosen = [
+        ax
+        for ax in fig.axes
+        if ax.get_subplotspec().colspan.start == col
+    ]
+    chosen.sort(key=lambda ax: ax.get_subplotspec().rowspan.start)
+    return chosen
+
+
+def test_combined_criteria_drift_figure_is_four_by_two():
+    from dvae.visualizers.visualize_training_metrics import (
+        build_drift_panels_figure,
+        build_val_criteria_drift_combined_figure,
+        build_val_criteria_figure,
+    )
+
+    drift = {
+        "base_error": [1.0, 2.0],
+        "auto_drift": [0.4, 0.2],
+        "error_drift_cross": [0.1, -0.1],
+        "error_drift_total": [1.5, 2.1],
+    }
+    lyapunov = {
+        "ftle": [0.02, 0.05],
+        "lle_mean": [0.4, 0.3],
+        "lle_std": [0.01, 0.02],
+        "lle_gt": 0.69,
+    }
+    args = dict(
+        criteria=("recon",),
+        val_loss=[0.5, 2.5],
+        val_spectrum=[0.3, 2.3],
+        val_criteria_score=[2.0, 4.0],
+        kl_warm_epochs=[0, 3],
+        auto_warm_epochs=[0, 4],
+        noise_warm_epochs=[0],
+        sequence_len_epochs=[0, 6],
+        model_name="VRNN",
+        auto_sampling_method="ss",
+        noise_sampling_method="none",
+        best_epoch=1,
+        drift=drift,
+        recon_k=[1.5, 2.1],
+        lyapunov=lyapunov,
+        log_scale=True,
+    )
+    criteria = build_val_criteria_figure(**args)
+    panels = build_drift_panels_figure(
+        drift,
+        args["kl_warm_epochs"],
+        args["auto_warm_epochs"],
+        args["noise_warm_epochs"],
+        args["sequence_len_epochs"],
+        args["model_name"],
+        args["auto_sampling_method"],
+        args["noise_sampling_method"],
+        criteria=args["criteria"],
+        best_epoch=args["best_epoch"],
+        log_scale=True,
+    )
+    combined = build_val_criteria_drift_combined_figure(**args)
+    assert len(criteria.axes) == 4
+    assert len(panels.axes) == 4
+    assert len(combined.axes) == 8
+    assert combined.axes[0].get_subplotspec().get_gridspec().get_geometry() == (4, 2)
+    width, height = combined.get_size_inches()
+    assert width == pytest.approx(18)
+    assert height == pytest.approx(5.5 * 4)
+    left = _column_axes(combined, 0)
+    right = _column_axes(combined, 1)
+    assert [ax.get_legend().get_title().get_text() for ax in left] == [
+        ax.get_legend().get_title().get_text() for ax in criteria.axes
+    ]
+    assert [ax.get_legend().get_title().get_text() for ax in right] == [
+        ax.get_legend().get_title().get_text() for ax in panels.axes
+    ]
+    assert all(ax.get_yscale() == "symlog" for ax in right)
+    assert right[0].get_ylim() == right[-1].get_ylim()
+    assert [ax.get_xlabel() for ax in left] == ["", "", "", "epochs"]
+    assert [ax.get_xlabel() for ax in right] == ["", "", "", "epochs"]
+    plt.close(criteria)
+    plt.close(panels)
+    plt.close(combined)
 
 
 def test_finite_time_exponent_is_the_log_norm_slope():

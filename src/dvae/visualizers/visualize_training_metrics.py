@@ -666,6 +666,202 @@ def build_drift_panels_figure(
     return fig
 
 
+def build_val_criteria_drift_combined_figure(
+    criteria,
+    val_loss,
+    val_spectrum,
+    val_criteria_score,
+    kl_warm_epochs,
+    auto_warm_epochs,
+    noise_warm_epochs,
+    sequence_len_epochs,
+    model_name,
+    auto_sampling_method,
+    noise_sampling_method,
+    best_epoch=None,
+    include_spectrum=None,
+    drift=None,
+    recon_k=None,
+    lyapunov=None,
+    log_scale=False,
+    normalized=False,
+    subband_warm_epochs=None,
+    decorr_warm_epochs=None,
+):
+    """Validation-criteria panels on the left, drift-term panels on the right.
+
+    The left column draws the same panels, in the same order, as
+    ``build_val_criteria_figure``; the right column draws the same panels
+    as ``build_drift_panels_figure``. Row ``i`` holds left panel ``i`` and
+    right panel ``i``. Each column shares the epoch axis, and only the
+    bottom panel of each column shows the "epochs" label. Lines, colours,
+    legends, warm-up lines, the best-epoch marker, the symlog axes, and
+    the shared y range of the drift panels match the two stacked figures.
+    """
+    criteria = _canon_criteria(criteria)
+
+    # Left column: same layout as build_val_criteria_figure.
+    series = val_criteria_plot_series(
+        criteria,
+        val_loss,
+        val_spectrum,
+        val_criteria_score,
+        include_spectrum=include_spectrum,
+    )
+    combined = None
+    if series and series[-1][0] == "combined":
+        combined = series.pop()
+    drift_terms = _drift_arrays(drift, normalized=normalized)
+    if normalized:
+        var_total = None if drift is None else drift.get("error_drift_total_varnorm")
+        recon_k = None if var_total is None else var_total
+    blocks = [("series", item) for item in series]
+    if drift_terms is not None:
+        insert_at = 0
+        for i, block in enumerate(blocks):
+            if block[0] == "series" and block[1][0] == "spectrum":
+                insert_at = i + 1
+                break
+        else:
+            insert_at = len(blocks)
+        blocks.insert(insert_at, ("overlay", drift_terms))
+        if _lyapunov_present(lyapunov):
+            blocks.insert(insert_at + 1, ("lyapunov", lyapunov))
+    if combined is not None:
+        blocks.append(("series", combined))
+    ylabel = {
+        "recon": "loss",
+        "spectrum": "spectrum error",
+        "combined": "normalised sum",
+    }
+    sym_arrays = []
+    if drift_terms is not None:
+        sym_arrays.extend(drift_terms.values())
+    if recon_k is not None:
+        sym_arrays.append(np.asarray(recon_k, dtype=float))
+    linthresh = _drift_linthresh(drift_terms) if sym_arrays else None
+
+    # Right column: same layout as build_drift_panels_figure.
+    terms = _drift_arrays(drift, normalized=normalized)
+    if terms is None:
+        raise ValueError("drift panels need at least one Appendix B series.")
+    names = [name for name in _DRIFT_LINE_ORDER if name in terms]
+    limits = _finite_limits([terms[name] for name in names])
+    drift_linthresh = _drift_linthresh(terms)
+
+    n_left = max(len(blocks), 1)
+    n_right = len(names)
+    n_rows = max(n_left, n_right)
+    fig, axes = plt.subplots(
+        n_rows,
+        2,
+        figsize=(18, 5.5 * n_rows),
+        squeeze=False,
+        sharex="col",
+    )
+    plt.rcParams["font.size"] = 12
+    warmup = (
+        model_name,
+        auto_sampling_method,
+        noise_sampling_method,
+        kl_warm_epochs,
+        auto_warm_epochs,
+        noise_warm_epochs,
+        sequence_len_epochs,
+        subband_warm_epochs,
+        decorr_warm_epochs,
+    )
+
+    for ax, (kind, payload) in zip(axes[:, 0], blocks):
+        _draw_warmup(ax, *warmup)
+        if kind == "overlay":
+            _draw_drift_overlay(
+                ax,
+                payload,
+                recon_k,
+                criteria,
+                best_epoch,
+                (
+                    f"{model_name}: drift terms / var"
+                    if normalized
+                    else f"{model_name}: drift terms"
+                ),
+                normalized=normalized,
+            )
+            if log_scale:
+                _apply_symlog(ax, list(payload.values()) + (
+                    [] if recon_k is None else [np.asarray(recon_k, dtype=float)]
+                ), linthresh=linthresh)
+        elif kind == "lyapunov":
+            _draw_lyapunov(
+                ax,
+                payload,
+                best_epoch,
+                f"{model_name}: Lyapunov",
+                criteria=criteria,
+            )
+            if log_scale:
+                pieces = []
+                for key in ("ftle", "lle_mean"):
+                    if payload.get(key) is not None:
+                        pieces.append(payload[key])
+                if payload.get("lle_gt") is not None:
+                    pieces.append([payload["lle_gt"]])
+                _apply_symlog(ax, pieces or [[1.0]])
+        else:
+            name, values, selected = payload
+            _style_loss_panel(
+                ax,
+                values,
+                "validation",
+                _criteria_panel_title(model_name, name, selected),
+                ylabel.get(name, name),
+                best_epoch=best_epoch,
+            )
+            if log_scale:
+                _apply_symlog(ax, [values])
+
+    for row, (ax, name) in enumerate(zip(axes[:, 1], names)):
+        if row > 0:
+            ax.sharey(axes[0, 1])
+        _draw_warmup(ax, *warmup)
+        selected = _criterion_selected(name, criteria, normalized=normalized)
+        term_ylabel = _DRIFT_PANEL_LABELS[name]
+        if normalized:
+            term_ylabel = f"{term_ylabel} / var"
+        _style_loss_panel(
+            ax,
+            terms[name],
+            "validation",
+            _criteria_panel_title(
+                model_name, name, selected, normalized=normalized
+            ),
+            term_ylabel,
+            best_epoch=best_epoch,
+        )
+        if log_scale:
+            _apply_symlog(ax, [terms[name] for name in names], linthresh=drift_linthresh)
+        if limits is not None:
+            ax.set_ylim(*limits)
+
+    for row in range(len(blocks), n_rows):
+        axes[row, 0].set_visible(False)
+    for row in range(n_right, n_rows):
+        axes[row, 1].set_visible(False)
+    for col, n_used in ((0, len(blocks)), (1, n_right)):
+        for row in range(n_used):
+            ax = axes[row, col]
+            if row < n_used - 1:
+                ax.set_xlabel("")
+                ax.tick_params(axis="x", labelbottom=False)
+            else:
+                # sharex="col" labels only the last grid row; if that cell
+                # is hidden because this column is shorter, label this one.
+                ax.tick_params(axis="x", labelbottom=True)
+    fig.tight_layout()
+    return fig
+
+
 def _save_val_figure(fig, save_figures_dir, filename):
     fig_file = os.path.join(save_figures_dir, filename)
     fig.savefig(fig_file)
@@ -788,6 +984,14 @@ def visualize_val_criteria(
                     fig,
                     save_figures_dir,
                     f"vis_training_val_drift_{tag}{norm_suffix}{log_suffix}.png",
+                )
+                fig = build_val_criteria_drift_combined_figure(
+                    **common, log_scale=log_scale, normalized=normalized
+                )
+                _save_val_figure(
+                    fig,
+                    save_figures_dir,
+                    f"vis_training_val_criteria_vs_drift_{tag}{norm_suffix}{log_suffix}.png",
                 )
     return fig_file
 

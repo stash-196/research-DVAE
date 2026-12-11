@@ -514,6 +514,7 @@ def test_loss_and_val_figures_keep_linear_and_raw_as_opt_in(tmp_path):
     assert path.endswith("vis_training_val_criteria_drift_varnorm_log.png")
     assert sorted(p.name for p in default_dir.glob("*.png")) == [
         "vis_training_val_criteria_drift_varnorm_log.png",
+        "vis_training_val_criteria_vs_drift_drift_varnorm_log.png",
         "vis_training_val_drift_drift_varnorm_log.png",
     ]
 
@@ -532,6 +533,10 @@ def test_loss_and_val_figures_keep_linear_and_raw_as_opt_in(tmp_path):
         "vis_training_val_criteria_drift_log.png",
         "vis_training_val_criteria_drift_varnorm.png",
         "vis_training_val_criteria_drift_varnorm_log.png",
+        "vis_training_val_criteria_vs_drift_drift.png",
+        "vis_training_val_criteria_vs_drift_drift_log.png",
+        "vis_training_val_criteria_vs_drift_drift_varnorm.png",
+        "vis_training_val_criteria_vs_drift_drift_varnorm_log.png",
         "vis_training_val_drift_drift.png",
         "vis_training_val_drift_drift_log.png",
         "vis_training_val_drift_drift_varnorm.png",

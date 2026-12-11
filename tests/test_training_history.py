@@ -329,6 +329,11 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     def _fig_save(self, fig_path, *args, **kwargs):
         name = str(fig_path)
         stem = Path(name).name
+        # The combined grid is not one of the stacked figures this hook
+        # classifies. Its name contains "val_criteria", and with the tag
+        # "drift" it would otherwise be stored as the criteria figure.
+        if "val_criteria_vs_drift" in stem:
+            return real_fig_save(self, fig_path, *args, **kwargs)
         if "val_criteria" in stem or stem.startswith("vis_training_val_drift"):
             is_log = stem.endswith("_log.png")
             is_varnorm = "_varnorm" in stem
@@ -614,6 +619,7 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
     default_names = {Path(path).name for path in default_written}
     assert "vis_training_val_criteria_drift_varnorm_log.png" in default_names
     assert "vis_training_val_drift_drift_varnorm_log.png" in default_names
+    assert "vis_training_val_criteria_vs_drift_drift_varnorm_log.png" in default_names
     assert "vis_training_loss_drift_log.png" in default_names
     assert "vis_training_loss_recon_drift_log.png" in default_names
     assert "vis_training_loss_KLD_drift_log.png" in default_names
@@ -621,6 +627,9 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
         "vis_training_val_criteria_drift.png",
         "vis_training_val_criteria_drift_log.png",
         "vis_training_val_criteria_drift_varnorm.png",
+        "vis_training_val_criteria_vs_drift_drift.png",
+        "vis_training_val_criteria_vs_drift_drift_log.png",
+        "vis_training_val_criteria_vs_drift_drift_varnorm.png",
         "vis_training_val_drift_drift.png",
         "vis_training_val_drift_drift_log.png",
         "vis_training_val_drift_drift_varnorm.png",
@@ -689,6 +698,10 @@ def test_save_reload_and_replot(tmp_path, monkeypatch):
         "vis_training_val_criteria_drift_log.png",
         "vis_training_val_criteria_drift_varnorm.png",
         "vis_training_val_criteria_drift_varnorm_log.png",
+        "vis_training_val_criteria_vs_drift_drift.png",
+        "vis_training_val_criteria_vs_drift_drift_log.png",
+        "vis_training_val_criteria_vs_drift_drift_varnorm.png",
+        "vis_training_val_criteria_vs_drift_drift_varnorm_log.png",
         "vis_training_val_drift_drift.png",
         "vis_training_val_drift_drift_log.png",
         "vis_training_val_drift_drift_varnorm.png",
