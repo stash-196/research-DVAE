@@ -119,6 +119,7 @@ from dvae.model import (
     build_MT_RNN,
     build_MT_VRNN,
 )
+from dvae.model.grud import build_GRUD, compute_observed_mean
 from dvae.dataset.gap_grid import snapshot_window_stats
 from dvae.training_history import (
     build_training_history,
@@ -550,6 +551,8 @@ class LearningAlgorithm:
             self.model = build_VRNN(cfg=self.cfg, device=device)
         elif self.model_name == "RNN":
             self.model = build_RNN(cfg=self.cfg, device=device)
+        elif self.model_name == "GRUD":
+            self.model = build_GRUD(cfg=self.cfg, device=device)
         elif self.model_name == "MT_RNN":
             self.model = build_MT_RNN(cfg=self.cfg, device=device)
         elif self.model_name == "MT_VRNN":
@@ -1006,6 +1009,24 @@ class LearningAlgorithm:
 
         logger.info("Training samples: {}".format(train_num))
         logger.info("Validation samples: {}".format(val_num))
+
+        # Fresh runs only. A resume restores x_mean from the checkpoint;
+        # recomputing would replace the mean the weights were trained with.
+        if (
+            self.model_name == "GRUD"
+            and not self.params["reload"]
+            and not bool(self.model.x_mean_set.item())
+        ):
+            empirical_mean = compute_observed_mean(train_dataloader, logger=logger)
+            self.model.set_empirical_mean(empirical_mean)
+            logger.info(
+                "GRUD x_mean (observed training entries only): {}".format(
+                    [
+                        float(value)
+                        for value in self.model.x_mean.detach().cpu().reshape(-1)
+                    ]
+                )
+            )
 
         # Blank val_criteria is recon,spectrum: each term divided by its
         # first validation epoch, then summed. Explicit recon, or
@@ -2457,7 +2478,7 @@ class LearningAlgorithm:
                         from_instance=f"[Learning Algo][epoch{epoch}][train]",
                     )
                     loss_kl = loss_kl_z + loss_kl_v
-                elif self.model_name == "RNN" or self.model_name == "MT_RNN":
+                elif self.model_name in ("RNN", "MT_RNN", "GRUD"):
                     loss_kl = torch.zeros(1).to(self.device)
                 else:
                     loss_kl = loss_KLD(
@@ -2748,7 +2769,7 @@ class LearningAlgorithm:
                         from_instance=f"[Learning Algo][epoch{epoch}][val]",
                     )
                     loss_kl = loss_kl_z + loss_kl_v
-                elif self.model_name == "RNN" or self.model_name == "MT_RNN":
+                elif self.model_name in ("RNN", "MT_RNN", "GRUD"):
                     loss_kl = torch.zeros(1).to(self.device)
                 else:
                     loss_kl = loss_KLD(

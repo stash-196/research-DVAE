@@ -492,9 +492,17 @@ class AutonomousMap:
 def build_autonomous_map(model) -> AutonomousMap:
     """Build z -> R(z, feature(0)) and a matching Jacobian.
 
-    Raises ``UnsupportedLatentMap`` for LSTM, stochastic VRNN-style
+    Raises ``UnsupportedLatentMap`` for GRU-D, LSTM, stochastic VRNN-style
     recurrences, and stacked ``num_rnn != 1``.
     """
+    # GRU-D's next state depends on per-variable decay toward x_mean, not
+    # on a single map R(z, feature(0)). Skip rather than differentiating it.
+    if type(model).__name__ == "GRUD":
+        raise UnsupportedLatentMap(
+            "GRUD fills gaps by decaying toward the last observation and "
+            "the empirical mean. It has no autonomous map with external "
+            "observation 0, so Jacobian/Lyapunov is skipped."
+        )
     type_rnn = getattr(model, "type_rnn", None)
     num_rnn = getattr(model, "num_rnn", None)
     cell = getattr(model, "rnn", None)
