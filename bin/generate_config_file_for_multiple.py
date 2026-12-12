@@ -264,6 +264,7 @@ if __name__ == "__main__":
             "n",
             "o",
             "lorenz_d_6arm",
+            "grud_trial",
         ),
         help=(
             "bcd: rows (b)-(d), 24 INIs. "
@@ -371,6 +372,11 @@ if __name__ == "__main__":
         dataset_name = [
             "XhroProper",
         ]
+    elif PLAN_ROWS == "grud_trial":
+        # GRU-D trial: thesis Lorenz LSTM benchmark settings, 3 missing rates.
+        experiment_name = "20261212-Lorenz_GRUD_trial_miss0.3-0.7_auto0_clip10_ep20000_valcrit-recon"
+        dataset_name = ["Lorenz63"]
+        models = ["RNN"]
     elif PLAN_ROWS == "lorenz_d_6arm":
         # Module-level flag. Other plans leave the default False, so their
         # tags do not grow a Lorenz rho suffix.
@@ -1160,6 +1166,27 @@ if __name__ == "__main__":
         observation_process = ["only_x"]
         seed = [1, 2]
 
+    if PLAN_ROWS == "grud_trial":
+        # Thesis reference: 20260528-Lorenz_auto0-0.8_miss0-0.7_clip10_ep20000_LossNone_LSTM_hdim40.
+        # dim_rnn 46 gives 6903 GRU-D parameters vs 6923 for the thesis LSTM (hdim 40).
+        models = ["RNN"]
+        rnn_types = ["GRUD"]
+        dim_rnn = [46]
+        dense_x = [1]
+        epochs = [20000]
+        early_stop_patience = [200]
+        gradient_clip = [10.0]
+        sampling_method = ["ptf"]
+        sampling_ratio = [0.0]
+        mask_label = [
+            "Markov_AvgLen15_0.3",
+            "Markov_AvgLen15_0.5",
+            "Markov_AvgLen15_0.7",
+        ]
+        observation_process = ["only_x"]
+        val_criteria = ["recon"]
+        seed = [1]
+
     model_params = {
         "RNN": {
             # User
@@ -1250,7 +1277,7 @@ if __name__ == "__main__":
         },
     }
 
-    if PLAN_ROWS == "lorenz_d_6arm":
+    if PLAN_ROWS in ("lorenz_d_6arm", "grud_trial"):
         # Seed is the third axis of the 2x2x2 grid. Adding it only here
         # keeps it out of every other plan's model_params and filenames.
         model_params["RNN"]["seed"] = seed
@@ -1298,6 +1325,12 @@ if __name__ == "__main__":
         model_name: get_configurations_for_model(params)
         for model_name, params in model_params.items()
     }
+    if PLAN_ROWS == "grud_trial":
+        for configs in all_configs.values():
+            for config in configs:
+                config["name"] = "GRUD"
+                config["tag"] = "GRUD"
+
     if row_cells:
         _expanded = {}
         for model_name, configs in all_configs.items():
@@ -1359,6 +1392,10 @@ if __name__ == "__main__":
                 )
             if PLAN_ROWS == "lorenz_d_6arm":
                 _insert_lorenz_d_only_keys(output_file, config)
+            if PLAN_ROWS == "grud_trial":
+                _insert_after_line(
+                    output_file, "checkpoint_every_n_epochs = ", "seed", config["seed"]
+                )
 
     # Save parameters in JSON format
     json_params = []
