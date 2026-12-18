@@ -63,6 +63,7 @@ from dvae.eval.utils.batch_all_visuals import (
     render_batch_all_visuals,
     render_summary_error_bars,
 )
+from dvae.eval.utils.durstewitz_eval_metrics import KLD_ESTIMATOR
 from dvae.eval.utils.forward_modes import mode_selector_to_1d
 
 from torch.nn.functional import mse_loss
@@ -1956,6 +1957,14 @@ if __name__ == "__main__":
             metrics["kld_auto_std_across_windows"] = kld_metrics.get(
                 "kld_auto_std_across_windows"
             )
+            # Histogram KL on the same pooled clouds as the GMM stitched values.
+            metrics["kld_tf_binned"] = float(
+                kld_metrics.get("kld_tf_binned", float("nan"))
+            )
+            metrics["kld_auto_binned"] = float(
+                kld_metrics.get("kld_auto_binned", float("nan"))
+            )
+            metrics["kld_estimator"] = kld_metrics.get("kld_estimator", KLD_ESTIMATOR)
             # Nested block for aggregators / future analysis
             metrics["kld_geometry"] = {
                 "stitched_tf": kld_metrics.get("kld_tf_stitched"),
@@ -1967,6 +1976,12 @@ if __name__ == "__main__":
             print(
                 f"[Eval] KL stitched (batch_all geometry): "
                 f"TF={metrics['kld_tf']:.4f}  Auto={metrics['kld_auto']:.4f}"
+            )
+            print(
+                f"[Eval] KL stitched binned: "
+                f"TF={metrics['kld_tf_binned']:.4f}  "
+                f"Auto={metrics['kld_auto_binned']:.4f}  "
+                f"estimator={metrics['kld_estimator']}"
             )
             if "id_pr_hidden_joint_tf" in metrics or "id_pr_hidden_joint_auto" in metrics:
                 metrics["id_hidden_joint_gt_note"] = ID_HIDDEN_JOINT_GT_NOTE
@@ -2077,6 +2092,15 @@ if __name__ == "__main__":
             with open(log_file, "w") as f:
                 f.write(f"KL Teacher-forced (stitched): {metrics['kld_tf']:.4f}\n")
                 f.write(f"KL Autonomous (stitched): {metrics['kld_auto']:.4f}\n")
+                f.write(
+                    f"KL Teacher-forced (stitched, binned): "
+                    f"{metrics['kld_tf_binned']:.4f}\n"
+                )
+                f.write(
+                    f"KL Autonomous (stitched, binned): "
+                    f"{metrics['kld_auto_binned']:.4f}\n"
+                )
+                f.write(f"KL estimator: {metrics['kld_estimator']}\n")
                 f.write(
                     f"KL TF median/IQR: {metrics['kld_tf_median']:.4f} "
                     f"[{metrics['kld_tf_q25']:.4f}, {metrics['kld_tf_q75']:.4f}]\n"

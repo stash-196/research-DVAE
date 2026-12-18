@@ -39,6 +39,11 @@ def n_step_prediction_error(model, X, n, mode_selector=None):
     return pe.item()
 
 
+# evaluation_summary.yaml marker for the GMM Monte Carlo estimator.
+# Samples are drawn from the true GMM; both fits and that draw use seed 0.
+KLD_ESTIMATOR = "gmm_mc_from_p_seed0"
+
+
 def state_space_kl(
     true_traj,
     gen_traj,
@@ -49,10 +54,33 @@ def state_space_kl(
     tau=1,
     embed_dim=3,
     handle_nan="remove",
+    *,
+    n_mc=10000,
+    seed=0,
 ):
-    """
-    Updated to receive optionally pre-embedded trajectories (via compute_delay_embedding).
-    If 1D and embed_if_1d=True, embeds internally with NaN handling.
+    """KL(p || q) between two trajectory clouds (D_stsp).
+
+    Two estimators, on the same arrays (1D inputs are delay-embedded when
+    ``embed_if_1d`` is set; already-embedded clouds are left as given; NaN
+    handling is unchanged):
+
+    * ``use_gmm=False`` (default): histogram KL. ``histogramdd`` with
+      ``bins_per_dim`` bins per axis, bin edges spanning both clouds
+      (union of their ranges per axis), Laplace smoothing, then
+      ``scipy.stats.entropy`` on the flattened probabilities. This branch
+      does not use ``n_mc`` or ``seed``.
+
+    * ``use_gmm=True``: Gaussian-mixture KL. Each cloud is fit with
+      ``GaussianMixture(n_components, random_state=seed)``. The Monte Carlo
+      estimate is the mean of ``log p(x) - log q(x)`` for ``x ~ p``, where
+      ``p`` is the GMM fit to the true cloud. Samples come from
+      ``gmm_true.sample(n_mc)`` (component drawn from p's weights, then
+      Gaussian noise with that component's covariance), not from N(0, I).
+      ``n_mc`` defaults to 10000. ``seed`` (default 0) is passed as
+      ``random_state`` for both fits and is set again on the true GMM
+      before sampling, so the draw does not touch the global NumPy RNG.
+      Identical trajectories give identical fits (same ``random_state``)
+      and the same densities, so this estimate is 0.
     """
     # Handle NaNs in inputs if not pre-embedded
     if np.any(np.isnan(true_traj)) or np.any(np.isnan(gen_traj)):
@@ -73,16 +101,39 @@ def state_space_kl(
             gen_traj, delay=tau, dimensions=embed_dim, handle_nan=handle_nan
         )
 
-    if use_gmm:  # GMM approx (from klx.py MC)
-        gmm_true = GaussianMixture(n_components).fit(true_traj)
-        gmm_gen = GaussianMixture(n_components).fit(gen_traj)
-        samples = np.random.normal(size=(10000, true_traj.shape[1]))  # Monte Carlo
+    if use_gmm:  # GMM KL(p || q), Monte Carlo under the true-data GMM
+        gmm_true = GaussianMixture(
+            n_components=n_components, random_state=seed
+        ).fit(true_traj)
+        gmm_gen = GaussianMixture(
+            n_components=n_components, random_state=seed
+        ).fit(gen_traj)
+        gmm_true.random_state = seed
+        samples, _ = gmm_true.sample(int(n_mc))
         log_p_true = gmm_true.score_samples(samples)
         log_p_gen = gmm_gen.score_samples(samples)
         kl = np.mean(log_p_true - log_p_gen)
     else:  # Binned KL (from klx.py histogramdd + Laplace)
-        hist_true, edges = np.histogramdd(true_traj, bins=bins_per_dim)
-        hist_gen, _ = np.histogramdd(gen_traj, bins=edges)
+        # Bin box covers both clouds. Edges from the true cloud alone drop
+        # generated points outside that box, which made the KL NaN when no
+        # generated point landed inside it and biased it low on partial misses.
+        t_arr = np.asarray(true_traj, dtype=np.float64)
+        g_arr = np.asarray(gen_traj, dtype=np.float64)
+        if t_arr.ndim == 1:
+            t_arr = t_arr[:, None]
+        if g_arr.ndim == 1:
+            g_arr = g_arr[:, None]
+        lo = np.minimum(t_arr.min(axis=0), g_arr.min(axis=0))
+        hi = np.maximum(t_arr.max(axis=0), g_arr.max(axis=0))
+        flat = hi <= lo
+        lo = np.where(flat, lo - 0.5, lo)
+        hi = np.where(flat, hi + 0.5, hi)
+        edges = [
+            np.linspace(lo[d], hi[d], int(bins_per_dim) + 1)
+            for d in range(t_arr.shape[1])
+        ]
+        hist_true, edges = np.histogramdd(t_arr, bins=edges)
+        hist_gen, _ = np.histogramdd(g_arr, bins=edges)
         p_true = laplace_smoothing(
             hist_true / hist_true.sum() + 1e-10
         )  # Align with klx alpha=1e-5

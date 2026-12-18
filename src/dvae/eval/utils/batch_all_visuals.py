@@ -15,7 +15,7 @@ import numpy as np
 
 from dvae.eval.utils.delay_embedding import compute_delay_embedding
 from dvae.eval.utils.intrinsic_dim import delay_dim_for_key
-from dvae.eval.utils.durstewitz_eval_metrics import state_space_kl
+from dvae.eval.utils.durstewitz_eval_metrics import KLD_ESTIMATOR, state_space_kl
 from dvae.eval.utils.frequency_analysis import _spectrum_pair_errors
 from dvae.visualizers import visualize_delay_embedding
 from dvae.visualizers.visualizers import (
@@ -459,20 +459,27 @@ def compute_stitched_kld_metrics(
 
     - **stitched**: one GMM/KL on pooled free-run delay clouds (aligned with
       batch_all delay-embed GIFs / old even_bursts mask-gather style).
-    - **per-window**: median / IQR / mean of independent free-run KLDs (reliability).
+    - **binned**: histogram KL on those same pooled clouds.
+    - **per-window**: median / IQR / mean of independent free-run GMM KLDs.
 
     Primary bar height should use stitched; spread should use per-window IQR.
     """
     out: Dict[str, Any] = {
         "kld_tf_stitched": float("nan"),
         "kld_auto_stitched": float("nan"),
+        "kld_tf_binned": float("nan"),
+        "kld_auto_binned": float("nan"),
+        "kld_estimator": KLD_ESTIMATOR,
         "kld_tf_per_window": {},
         "kld_auto_per_window": {},
         "kld_metric_note": (
-            "kld_*_stitched = KL on pooled free-run delay-embed clouds across "
+            "kld_*_stitched = GMM KL on pooled free-run delay-embed clouds across "
             "windows (geometry occupancy; matches batch_all GIF). "
-            "kld_*_per_window_* = distribution of independent free-run KLDs "
-            "(median/IQR preferred over mean when heavy-tailed)."
+            "Monte Carlo samples are drawn from the true GMM (seed 0), not N(0,1). "
+            "kld_*_binned = histogram KL on those same pooled clouds. "
+            "kld_*_per_window_* = distribution of independent free-run GMM KLDs "
+            "(median/IQR preferred over mean when heavy-tailed). "
+            "kld_estimator names the GMM Monte Carlo version."
         ),
     }
     if not records:
@@ -481,30 +488,43 @@ def compute_stitched_kld_metrics(
     td = int(records[0].get("time_delay", 10))
     dd = int(records[0].get("delay_dims", 3))
 
-    def _kld_pair(gt_seg, gen_seg) -> float:
-        gt_e = compute_delay_embedding(
-            np.asarray(gt_seg, dtype=np.float64).reshape(-1),
+    def _embed(seg):
+        return compute_delay_embedding(
+            np.asarray(seg, dtype=np.float64).reshape(-1),
             delay=td,
             dimensions=dd,
             handle_nan="remove",
         )
-        gen_e = compute_delay_embedding(
-            np.asarray(gen_seg, dtype=np.float64).reshape(-1),
-            delay=td,
-            dimensions=dd,
-            handle_nan="remove",
-        )
-        return float(state_space_kl(gt_e, gen_e, use_gmm=True))
 
-    # --- stitched (pooled occupancy) ---
+    def _kld_pair(gt_seg, gen_seg) -> float:
+        return float(state_space_kl(_embed(gt_seg), _embed(gen_seg), use_gmm=True))
+
+    # --- stitched (pooled occupancy): GMM and histogram on the same clouds ---
+    embedded = None
     try:
         gt_cat = concat_with_nan_gaps([r["gt_auto"] for r in records], gap=1)
         tf_cat = concat_with_nan_gaps([r["tf_auto"] for r in records], gap=1)
         auto_cat = concat_with_nan_gaps([r["auto_seg"] for r in records], gap=1)
-        out["kld_tf_stitched"] = _kld_pair(gt_cat, tf_cat)
-        out["kld_auto_stitched"] = _kld_pair(gt_cat, auto_cat)
+        embedded = (_embed(gt_cat), _embed(tf_cat), _embed(auto_cat))
     except Exception as exc:
-        print(f"[Eval] stitched KLD failed: {exc}")
+        print(f"[Eval] stitched KLD embedding failed: {exc}")
+
+    if embedded is not None:
+        gt_e, tf_e, auto_e = embedded
+        try:
+            out["kld_tf_stitched"] = float(state_space_kl(gt_e, tf_e, use_gmm=True))
+            out["kld_auto_stitched"] = float(
+                state_space_kl(gt_e, auto_e, use_gmm=True)
+            )
+        except Exception as exc:
+            print(f"[Eval] stitched KLD failed: {exc}")
+        try:
+            out["kld_tf_binned"] = float(state_space_kl(gt_e, tf_e, use_gmm=False))
+            out["kld_auto_binned"] = float(
+                state_space_kl(gt_e, auto_e, use_gmm=False)
+            )
+        except Exception as exc:
+            print(f"[Eval] stitched binned KLD failed: {exc}")
 
     # --- per-window distribution (from geom results if available, else recompute) ---
     tf_ws: List[float] = []

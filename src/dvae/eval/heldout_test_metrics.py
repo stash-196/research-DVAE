@@ -1,10 +1,13 @@
 """Held-out test metrics at the selected best epoch.
 
-D_stsp is ``state_space_kl(..., use_gmm=True)``, the same call as
-``run_geometry_analysis._safe_kld``. A non-finite score or a raised
-error leaves D_stsp null. Hellinger is the free-run spectrum error
-(``free_run_spectrum_error`` / ``power_spectrum_error``), and d60 is
-``error_drift_total_varnorm`` on the same fixed-window protocol as
+D_stsp is ``state_space_kl(..., use_gmm=True)``, the corrected GMM
+Monte Carlo KL (samples from the true GMM, seed 0), the same call as
+``run_geometry_analysis._safe_kld``. D_stsp_binned is the histogram
+estimator (``use_gmm=False``) averaged over the same free-run tails,
+with the same length floor and NaN rules. A non-finite score or a
+raised error leaves that field null. Hellinger is the free-run spectrum
+error (``free_run_spectrum_error`` / ``power_spectrum_error``), and d60
+is ``error_drift_total_varnorm`` on the same fixed-window protocol as
 validation (teacher-forced prefix, then the drift horizon). A missing
 test split is a warning and a skip. Any other failure is recorded and
 does not raise.
@@ -45,35 +48,32 @@ def _json_number(value):
     return number
 
 
-def _safe_state_space_kl(gt, pr) -> float:
-    """GMM state-space KL, matching ``run_geometry_analysis._safe_kld``.
+def _safe_state_space_kl(gt, pr, use_gmm=True) -> float:
+    """State-space KL with the geometry length floor.
 
-    ``use_gmm=True`` and the same length floor. A raised error or a
-    non-finite value is NaN. There is no substitute score.
+    ``use_gmm=True`` matches ``run_geometry_analysis._safe_kld`` (corrected
+    GMM). ``use_gmm=False`` is the binned histogram estimator on the same
+    arrays. A raised error or a non-finite value is NaN. There is no
+    substitute score.
     """
+    label = "D_stsp" if use_gmm else "D_stsp_binned"
     min_n = 10
     if gt is None or pr is None or len(gt) < min_n or len(pr) < min_n:
         return float("nan")
     try:
-        value = float(state_space_kl(gt, pr, use_gmm=True))
+        value = float(state_space_kl(gt, pr, use_gmm=use_gmm))
     except Exception as exc:
-        _log.warning("D_stsp state_space_kl failed (%s); leaving it null.", exc)
+        _log.warning("%s state_space_kl failed (%s); leaving it null.", label, exc)
         return float("nan")
     if not math.isfinite(value):
-        _log.warning("D_stsp state_space_kl was non-finite; leaving it null.")
+        _log.warning("%s state_space_kl was non-finite; leaving it null.", label)
         return float("nan")
     return value
 
 
-def _state_space_distance(truths, autonomous, tf_steps, embed_dim, embed_tau) -> float:
-    """Mean D_stsp on the free-run tail. Non-finite windows are left out.
-
-    ``embed_dim`` and ``embed_tau`` are accepted so callers stay stable.
-    ``state_space_kl`` is invoked exactly as ``_safe_kld`` invokes it
-    (``use_gmm=True``, no other overrides). No finite window means NaN,
-    which the JSON writer stores as null.
-    """
-    del embed_dim, embed_tau
+def _mean_window_kl(truths, autonomous, tf_steps, *, use_gmm) -> float:
+    """Mean state-space KL on the free-run tail. Non-finite windows are left out."""
+    label = "D_stsp" if use_gmm else "D_stsp_binned"
     scores = []
     for truth, auto in zip(truths, autonomous):
         gt = np.asarray(truth, dtype=np.float64)[int(tf_steps) :]
@@ -84,16 +84,37 @@ def _state_space_distance(truths, autonomous, tf_steps, embed_dim, embed_tau) ->
         finite = np.isfinite(gt).all(axis=1) & np.isfinite(pr).all(axis=1)
         gt = gt[finite]
         pr = pr[finite]
-        value = _safe_state_space_kl(gt, pr)
+        value = _safe_state_space_kl(gt, pr, use_gmm=use_gmm)
         if math.isfinite(value):
             scores.append(float(value))
     if not scores:
         _log.warning(
-            "D_stsp left null: state_space_kl was non-finite or failed "
-            "on every test window."
+            "%s left null: state_space_kl was non-finite or failed "
+            "on every test window.",
+            label,
         )
         return float("nan")
     return float(np.mean(np.asarray(scores, dtype=np.float64)))
+
+
+def _state_space_distance(truths, autonomous, tf_steps, embed_dim, embed_tau) -> float:
+    """Mean GMM D_stsp on the free-run tail. Non-finite windows are left out.
+
+    ``embed_dim`` and ``embed_tau`` are accepted so callers stay stable.
+    ``state_space_kl`` is invoked exactly as ``_safe_kld`` invokes it
+    (``use_gmm=True``, no other overrides). No finite window means NaN,
+    which the JSON writer stores as null.
+    """
+    del embed_dim, embed_tau
+    return _mean_window_kl(truths, autonomous, tf_steps, use_gmm=True)
+
+
+def _state_space_distance_binned(
+    truths, autonomous, tf_steps, embed_dim, embed_tau
+) -> float:
+    """Mean binned D_stsp on the same free-run tails as ``_state_space_distance``."""
+    del embed_dim, embed_tau
+    return _mean_window_kl(truths, autonomous, tf_steps, use_gmm=False)
 
 
 def _trajectories(model, windows, tf_steps, device, observation_process):
@@ -130,7 +151,7 @@ def score_test_windows(
     embed_dim,
     embed_tau,
 ) -> dict:
-    """D_stsp, Hellinger, and d60 on fixed test windows."""
+    """D_stsp, D_stsp_binned, Hellinger, and d60 on fixed test windows."""
     windows, info = capture_fixed_spectrum_windows(
         dataset,
         n_windows=int(n_windows),
@@ -155,8 +176,12 @@ def score_test_windows(
     d_stsp = _state_space_distance(
         truths, autonomous, tf_steps, embed_dim, embed_tau
     )
+    d_stsp_binned = _state_space_distance_binned(
+        truths, autonomous, tf_steps, embed_dim, embed_tau
+    )
     return {
         "D_stsp": _json_number(d_stsp),
+        "D_stsp_binned": _json_number(d_stsp_binned),
         "hellinger": _json_number(scored.get("spectrum")),
         "d60": _json_number(scored.get("error_drift_total_varnorm")),
         "n_windows": int(len(windows)),
@@ -213,6 +238,7 @@ def run_heldout_test_eval(
         "p_auto_cap_epoch": None if cap_epoch is None else int(cap_epoch),
         "selected_before_cap": bool(selected_before_cap),
         "D_stsp": None,
+        "D_stsp_binned": None,
         "hellinger": None,
         "d60": None,
         "skipped": False,
@@ -259,10 +285,11 @@ def run_heldout_test_eval(
         base.update(metrics)
         if logger is not None:
             logger.info(
-                "Held-out test at best epoch {}: D_stsp={} hellinger={} "
-                "d60={} (windows {}, tf_steps {}, horizon {}).".format(
+                "Held-out test at best epoch {}: D_stsp={} D_stsp_binned={} "
+                "hellinger={} d60={} (windows {}, tf_steps {}, horizon {}).".format(
                     base["best_epoch"],
                     base["D_stsp"],
+                    base["D_stsp_binned"],
                     base["hellinger"],
                     base["d60"],
                     base.get("n_windows"),
