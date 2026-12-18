@@ -820,3 +820,31 @@ def test_rosenstein_cost_on_lorenz_and_ecg(capsys):
     captured = capsys.readouterr().out
     assert "Rosenstein Lorenz x:" in captured
     assert "Rosenstein ECG-like 250 Hz:" in captured
+
+
+def test_mean_masked_returns_nan_when_no_observed_entries():
+    from dvae.eval.utils.local_drift_analysis import _mean_masked
+
+    values = np.array([[1.0, np.nan], [2.0, 3.0]])
+    assert np.isnan(_mean_masked(values, np.zeros_like(values, dtype=bool)))
+    assert _mean_masked(values, np.array([[True, False], [False, True]])) == pytest.approx(2.0)
+
+
+def test_drift_k1_all_missing_reports_nan_instead_of_raising():
+    truth, teacher, autonomous = _windows()
+    flip, horizon = 4, 6
+    truths = [truth.copy(), truth.copy()]
+    for window in truths:
+        window[flip] = np.nan  # the k=1 step after the flip is missing everywhere
+    variance = x_true_variance([truth])
+    metrics = drift_metrics_from_series(
+        truths,
+        [teacher, teacher],
+        [autonomous, autonomous],
+        flip,
+        horizon,
+        variance,
+    )
+    assert np.isnan(metrics["auto_drift_k1"])
+    assert np.isfinite(metrics["auto_drift_k5"])
+    assert np.isfinite(metrics["auto_drift"])

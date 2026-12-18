@@ -181,7 +181,9 @@ def _mean_masked(values, mask) -> float:
     mask = np.asarray(mask, dtype=bool)
     count = int(mask.sum())
     if count == 0:
-        raise ValueError("drift validation horizon has no observed entries.")
+        # No observed entry in this span (e.g. every window's k=1 step is
+        # missing): report NaN for this metric instead of stopping training.
+        return float("nan")
     # np.nan * False is still NaN, so drop unobserved entries before the sum.
     return float(np.sum(np.where(mask, values, 0.0)) / count)
 
