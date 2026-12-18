@@ -2,6 +2,7 @@ from collections import defaultdict
 import argparse
 import itertools
 import os
+import sys
 import json
 
 
@@ -235,6 +236,77 @@ def xhro_proper_waveform_segments_example():
     }
 
 
+THESIS_BENCH_FULL_NAME = "20261219-Lorenz_thesis_bench_full_valcrit-recon"
+
+# (folder suffix, observation_process, x_dim, name/tag, type_rnn, dim_rnn,
+#  sampling ratios or None for the full grid). Lipton masking feeds the
+#  observation indicator as a second input channel, hence x_dim 2.
+THESIS_BENCH_FULL_METHODS = (
+    ("OTF", "only_x", 1, "RNN", "LSTM", 40, None),
+    ("Lipton_obsIndicateMiss", "only_x_indicate", 2, "RNN", "LSTM", 40, None),
+    ("Interp_obsInterp", "only_x_interpolate", 1, "RNN", "LSTM", 40, None),
+    ("GRUD", "only_x", 1, "GRUD", "GRUD", 46, (0.0,)),
+)
+
+
+def _write_thesis_bench_full(base_template, output_root, keys_being_compared, params):
+    """Write the full thesis benchmark: OTF, Lipton, Interp (42 each), GRU-D (6).
+
+    Each method gets its own experiment folder, so
+    run_training_multiple.sh and aggregate_evaluation_results.py see one
+    method per folder, as in the 2026-05-28 thesis runs. With
+    --output-dir the four folders are created under that directory.
+    """
+    base_configs = get_configurations_for_model(params)
+    written_dirs = []
+    for suffix, obs, x_dim, name, type_rnn, dim_rnn, ratios in THESIS_BENCH_FULL_METHODS:
+        experiment_name = f"{THESIS_BENCH_FULL_NAME}_{suffix}"
+        out_dir = (
+            os.path.join(output_root, experiment_name)
+            if output_root
+            else os.path.join("config/general_signal/generated/", experiment_name)
+        )
+        configs = []
+        for base in base_configs:
+            if ratios is not None and float(base["sampling_ratio"]) not in ratios:
+                continue
+            config = dict(base)
+            config.update(
+                experiment_name=experiment_name,
+                observation_process=obs,
+                x_dim=x_dim,
+                name=name,
+                tag=name,
+                type_rnn=type_rnn,
+                dim_rnn=dim_rnn,
+            )
+            configs.append(config)
+        if os.path.isdir(out_dir) and any(f.endswith(".ini") for f in os.listdir(out_dir)):
+            raise RuntimeError(f"{out_dir} already contains .ini files; remove them first")
+        print(f"Number of configurations for {suffix}: {len(configs)} -> {out_dir}")
+        json_params = []
+        for config in configs:
+            output_file = generate_config_file(
+                base_template, out_dir, experiment_name, keys_being_compared, config
+            )
+            _insert_after_line(
+                output_file, "checkpoint_every_n_epochs = ", "seed", config["seed"]
+            )
+            json_params.append(
+                {
+                    "model": name,
+                    **{key: config.get(key, None) for key in keys_being_compared},
+                }
+            )
+        with open(os.path.join(out_dir, "params_being_compared.json"), "w") as file:
+            json.dump(json_params, file, indent=4)
+        written_dirs.append(experiment_name)
+    print(
+        "Submit with:\n  bash scripts/slurm/train/run_training_multiple.sh "
+        + " ".join(written_dirs)
+    )
+
+
 if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(
@@ -265,6 +337,7 @@ if __name__ == "__main__":
             "o",
             "lorenz_d_6arm",
             "grud_trial",
+            "thesis_bench_full",
         ),
         help=(
             "bcd: rows (b)-(d), 24 INIs. "
@@ -377,6 +450,11 @@ if __name__ == "__main__":
         experiment_name = "20261212-Lorenz_GRUD_trial_miss0.3-0.7_auto0_clip10_ep20000_valcrit-recon"
         dataset_name = ["Lorenz63"]
         models = ["RNN"]
+    elif PLAN_ROWS == "thesis_bench_full":
+        # Full thesis benchmark (2026-05-28 Lorenz LSTM grids): written as
+        # four experiment folders by _write_thesis_bench_full below.
+        experiment_name = THESIS_BENCH_FULL_NAME
+        dataset_name = ["Lorenz63"]
     elif PLAN_ROWS == "lorenz_d_6arm":
         # Module-level flag. Other plans leave the default False, so their
         # tags do not grow a Lorenz rho suffix.
@@ -1166,6 +1244,31 @@ if __name__ == "__main__":
         observation_process = ["only_x"]
         seed = [1, 2]
 
+    if PLAN_ROWS == "thesis_bench_full":
+        # Same settings as grud_trial, widened to the full 6 x 7 thesis grid.
+        # The per-method overrides (Lipton x_dim 2, GRU-D) are applied on write.
+        models = ["RNN"]
+        rnn_types = ["LSTM"]
+        dim_rnn = [40]
+        dense_x = [1]
+        x_dim = [1]
+        epochs = [20000]
+        early_stop_patience = [200]
+        gradient_clip = [10.0]
+        sampling_method = ["ptf"]
+        sampling_ratio = [0.0, 0.1, 0.3, 0.5, 0.7, 0.8, 0.9]
+        mask_label = [
+            "None",  # miss rate 0.0, as in the 2026-05-28 runs
+            "Markov_AvgLen15_0.1",
+            "Markov_AvgLen15_0.3",
+            "Markov_AvgLen15_0.5",
+            "Markov_AvgLen15_0.7",
+            "Markov_AvgLen15_0.8",
+        ]
+        observation_process = ["only_x"]
+        val_criteria = ["recon"]
+        seed = [1]
+
     if PLAN_ROWS == "grud_trial":
         # Thesis reference: 20260528-Lorenz_auto0-0.8_miss0-0.7_clip10_ep20000_LossNone_LSTM_hdim40.
         # dim_rnn 46 gives 6903 GRU-D parameters vs 6923 for the thesis LSTM (hdim 40).
@@ -1277,7 +1380,7 @@ if __name__ == "__main__":
         },
     }
 
-    if PLAN_ROWS in ("lorenz_d_6arm", "grud_trial"):
+    if PLAN_ROWS in ("lorenz_d_6arm", "grud_trial", "thesis_bench_full"):
         # Seed is the third axis of the 2x2x2 grid. Adding it only here
         # keeps it out of every other plan's model_params and filenames.
         model_params["RNN"]["seed"] = seed
@@ -1320,6 +1423,12 @@ if __name__ == "__main__":
     output_dir = args.output_dir or os.path.join(
         "config/general_signal/generated/", experiment_name
     )
+
+    if PLAN_ROWS == "thesis_bench_full":
+        _write_thesis_bench_full(
+            base_template, args.output_dir, keys_being_compared, model_params["RNN"]
+        )
+        sys.exit(0)
 
     all_configs = {
         model_name: get_configurations_for_model(params)
